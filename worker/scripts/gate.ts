@@ -2391,10 +2391,14 @@ async function browserRenders(
             v.pause();
             done({ t: v.currentTime, w: v.videoWidth, error: v.error?.code ?? null });
           };
-          v.play().then(
-            () => setTimeout(after, 500),
-            () => done({ t: 0, w: v.videoWidth, error: v.error?.code ?? -1 }),
-          );
+          // Playing has begun once the time moves: on a slow runner that can take longer than
+          // any fixed wait, so poll for it, up to 5 s.
+          const started = Date.now();
+          const moved = () => {
+            if (v.currentTime > 0 || v.error || Date.now() - started > 5000) after();
+            else setTimeout(moved, 50);
+          };
+          v.play().then(moved, () => done({ t: 0, w: v.videoWidth, error: v.error?.code ?? -1 }));
         });
       const played = await video.evaluate(plays);
       if (!(played.t > 0) || played.w !== 64) {
