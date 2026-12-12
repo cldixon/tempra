@@ -18,6 +18,7 @@ import {
   type AgentSpend,
   costReport,
   dateChunks,
+  meteringNote,
   monthWindow,
   r2Class,
   reportText,
@@ -244,6 +245,9 @@ const notes = [
   'Included amounts are the account\'s, shared with other projects: "cost" is this deployment alone on the plan, a lower bound; "none included" is the upper bound.',
   "Cost per account and the most expensive accounts wait for TEMPRA-228's per-call metering (TEMPRA-236).",
 ];
+// An instance without Analytics Engine meters nothing (TEMPRA-245): say so rather than show zeros.
+const metering = meteringNote(dataset, Number(usage["ae.data_points"] ?? 0));
+if (metering) notes.unshift(metering);
 if (now.getTime() - Date.parse(`${w.from}T00:00:00Z`) > 31 * 86_400_000) {
   notes.push(
     "The Analytics API keeps about 31 days for some datasets (D1 among them); older days may be missing.",

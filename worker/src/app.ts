@@ -35,6 +35,7 @@ import type { JsonObject } from "./format/types";
 import { hostsFrom, ownHostnames } from "./hosts";
 import type { Images } from "./images";
 import { registerInboxApi } from "./inbox-api";
+import { registerInstanceParts } from "./instance-parts"; // TEMPRA-245
 import { deleteLibrary } from "./lifecycle";
 import type { Outbox } from "./mail-queue";
 import type { ManagedDeps } from "./managed/agent";
@@ -1395,6 +1396,8 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     await d.accounts.setMayCreateLibraries(person.id, allowed);
     return c.json({ handle: person.handle, create_libraries: allowed });
   });
+
+  registerInstanceParts(app, instanceOwner);
 
   app.get("/api/v1/libraries", async (c) => {
     const { d, user } = await human(c);

@@ -46,8 +46,9 @@ export interface TempraFile {
   /** The Access application, when `signin` is "access". */
   access?: AccessSettings;
   /**
-   * Whether the instance runs the diagram render Worker. Read and typed; nothing consumes it yet:
-   * RENDER is bound to `renderWorker` outside local dev whatever it says.
+   * Whether the instance runs the diagram render Worker (TEMPRA-245): true binds RENDER to
+   * `renderWorker` outside local dev; without it there is no RENDER, and the app still draws
+   * diagrams in the browser. Deploying the render Worker itself is TEMPRA-324.
    */
   render?: boolean;
 }
@@ -80,7 +81,10 @@ export interface TempraSettings extends TempraFile {
   kv?: string;
   /** The three Queues; `<worker>-sweep`, `-agent`, `-mail` unless set. cf finds or creates them. */
   queues?: { sweep?: string; agent?: string; mail?: string };
-  /** The address mail comes from (Cloudflare Email Service); none: no EMAIL binding. */
+  /**
+   * The address mail comes from (Cloudflare Email Service). None: no EMAIL, no MAIL_QUEUE and no
+   * 5-minute cron (TEMPRA-245); invitations and notifications stay in the app.
+   */
   mailFrom?: string;
   inboundMail?: { zone: string; routes: { address: string; to: "operator" }[] };
   edgeRules?: { zone: string };
@@ -104,7 +108,7 @@ export interface Deployment {
   signin?: Signin;
   /** The Access application, its team as a full domain. */
   access?: AccessSettings;
-  /** Whether the render Worker is wanted (TempraFile.render); not consumed yet. */
+  /** Whether RENDER is bound (TempraFile.render), outside local dev. */
   renders?: boolean;
   /** The diagram render Worker this deployment binds to as RENDER (TEMPRA-165, render/). */
   render: string;
@@ -269,12 +273,13 @@ export function workerConfig(
     // The daily blob sweep, operator digest and people's digests (v2 spec: A3), after the
     // libraries' 03:00 exports; every 5 minutes, batched notification mail (TEMPRA-74). The
     // Worker tells them apart by schedule (src/index.ts).
+    // Mail's cron and queue come only with a sending address (TEMPRA-245).
     triggers: [
       ...(d.cron === false
         ? []
         : [
             triggers.scheduled({ schedule: "30 4 * * *" }),
-            triggers.scheduled({ schedule: "*/5 * * * *" }),
+            ...(d.mailFrom ? [triggers.scheduled({ schedule: "*/5 * * * *" })] : []),
           ]),
       // The blob sweep's fan-out (TEMPRA-81). No dead-letter queue: a message that runs out of
       // retries leaves its state in D1 (a library uncounted or pending, a listing or scan
@@ -294,14 +299,18 @@ export function workerConfig(
       // consumers at once, so a burst is paced under Email Service's rate limit. A transient
       // failure is retried with backoff (the consumer sets each delay: 30 s, 2, 8, 15 minutes);
       // the last failure is counted for the operator's digest. No dead-letter queue.
-      triggers.queue({
-        name: d.mailQueue,
-        maxBatchSize: 10,
-        maxBatchTimeout: 1,
-        maxConcurrency: 2,
-        maxRetries: 4,
-        retryDelay: 30,
-      }),
+      ...(d.mailFrom
+        ? [
+            triggers.queue({
+              name: d.mailQueue,
+              maxBatchSize: 10,
+              maxBatchTimeout: 1,
+              maxConcurrency: 2,
+              maxRetries: 4,
+              retryDelay: 30,
+            }),
+          ]
+        : []),
     ],
 
     // One SQLite-backed Durable Object per library (spec: Backend architecture). Declared as an
@@ -332,8 +341,9 @@ export function workerConfig(
       // The managed agent's Queue (TEMPRA-222): comments that ask @tempra send, the Worker
       // consumes (src/index.ts queue(), by the batch's queue name).
       AGENT_QUEUE: bindings.queue({ name: d.agentQueue }),
-      // Outgoing mail (TEMPRA-89, src/mail-queue.ts): producers send, the Worker consumes.
-      MAIL_QUEUE: bindings.queue({ name: d.mailQueue }),
+      // Outgoing mail (TEMPRA-89, src/mail-queue.ts): producers send, the Worker consumes. Only
+      // with EMAIL (TEMPRA-245).
+      ...(d.mailFrom ? { MAIL_QUEUE: bindings.queue({ name: d.mailQueue }) } : {}),
 
       // Cloudflare Images (TEMPRA-153, images.ts): attachments scaled for models and readers,
       // cached in BLOBS under variants/. No resource to create; the account needs the Images
@@ -395,9 +405,11 @@ export function workerConfig(
         : {}),
 
       // The diagram render Worker (TEMPRA-165, render/), by service binding to its Renderer
-      // entrypoint. Not bound locally: `cf dev` runs this Worker alone, and src/render.ts
-      // answers "render unavailable" without it.
-      ...(local ? {} : { RENDER: bindings.worker({ worker: d.render, exportName: "Renderer" }) }),
+      // entrypoint, when the deployment runs one (`render: true`). Not bound locally: `cf dev`
+      // runs this Worker alone, and src/render.ts answers "render unavailable" without it.
+      ...(local || !d.renders
+        ? {}
+        : { RENDER: bindings.worker({ worker: d.render, exportName: "Renderer" }) }),
 
       // Secrets (typed in src/env.d.ts): OPERATOR_EMAIL, ANTHROPIC_API_KEY (the managed agent's
       // model, TEMPRA-222). For local dev, copy .dev.vars.sample to .dev.vars.

@@ -575,3 +575,14 @@ export async function agentSpendThisMonth(
     accounts: row?.accounts ?? 0,
   };
 }
+
+/**
+ * What the report says of metering (TEMPRA-245): with no Analytics Engine dataset, or one that
+ * has no data points for the window (USAGE not bound, so metering is a no-op), there is nothing
+ * of Tempra's own metering to read; null when there is.
+ */
+export function meteringNote(dataset: string | null | undefined, points: number): string | null {
+  if (!dataset) return "No Analytics Engine dataset: metering is off, so there is nothing to read.";
+  if (points > 0) return null;
+  return `Dataset ${dataset} has no data points for these days, so there is nothing to read: metering is off where USAGE is not bound.`;
+}

@@ -571,9 +571,9 @@ describe("MCP server", () => {
       (c) => c.charCodeAt(0),
     );
     /** A JPEG of 3000x2000 whose comments pad it past the model's cap. */
-    const bigJpeg = () => {
+    const bigJpeg = (segments = 10) => {
       const parts: number[] = [0xff, 0xd8];
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < segments; i++) {
         parts.push(0xff, 0xfe, 0xff, 0xfd, ...new Array(0xfffb).fill(0x20));
       }
       // SOF0: 8-bit, 2000 high, 3000 wide, one component.
@@ -670,13 +670,27 @@ describe("MCP server", () => {
       ]);
     });
 
-    test("without the binding, a large image says it is too large", async () => {
+    test("without the binding, an image within a call's cap is sent as it is", async () => {
       const s = setup();
       const { client, call } = await connect(s.app);
-      await upload(s.app, call, "img/big.jpg", bigJpeg());
+      const jpeg = bigJpeg();
+      expect(jpeg.byteLength).toBeGreaterThan(MODEL_BYTES);
+      await upload(s.app, call, "img/big.jpg", jpeg);
+      const c = await content(client, { path: "img/big.jpg" });
+      const img = c[1] as { type: string; data: string; mimeType: string };
+      expect(img.type).toBe("image");
+      expect(img.mimeType).toBe("image/jpeg");
+      expect(Uint8Array.from(atob(img.data), (ch) => ch.charCodeAt(0))).toEqual(jpeg);
+    });
+
+    test("without the binding, an image over a call's cap is refused, not resized", async () => {
+      const s = setup();
+      const { client, call } = await connect(s.app);
+      // Past IMAGE_BYTES_PER_CALL (2 MB), under the 10 MB attachment cap.
+      await upload(s.app, call, "img/big.jpg", bigJpeg(40));
       const c = await content(client, { path: "img/big.jpg" });
       expect(c.map((x) => x.type)).toEqual(["text", "text"]);
-      expect((c[1] as Text).text).toContain("too large to show");
+      expect((c[1] as Text).text).toContain("too large to show here (2.5 MB) and not scaled down");
       expect((c[0] as Text).text).toContain("download (15 minutes): http");
     });
 

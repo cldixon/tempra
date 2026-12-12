@@ -22,6 +22,7 @@ import type { ModelClient } from "./managed/turn";
 import { d1Notifications } from "./notify";
 import { devMailer, flushMail } from "./notify-mail";
 import { operatorOps } from "./operator";
+import { optional, warnOnce } from "./parts";
 import { listRestores, RESTORE_ID, restoresPrefix } from "./recovery";
 import { type RenderService, servicePoster, serviceRenderer } from "./render";
 import { d1Sessions } from "./session";
@@ -64,11 +65,14 @@ function mailerFor(env: Env): Mailer | null {
 
 /**
  * Mail nobody waits on goes through MAIL_QUEUE (TEMPRA-89, mail-queue.ts): wherever mail can be
- * sent, and in local dev, where the consumer keeps it in the dev outbox.
+ * sent, and in local dev, where the consumer keeps it in the dev outbox. MAIL_QUEUE is bound only
+ * with EMAIL (TEMPRA-245): without it nothing is queued, and invitations and notifications stay in
+ * the app.
  */
 function mailOutbox(env: Env): Outbox | null {
   if (env.DEV_SIGNIN !== "1" && !mailerFor(env)) return null;
-  const q = env.MAIL_QUEUE as Queue<MailJob>;
+  const q = optional(env).MAIL_QUEUE as Queue<MailJob> | undefined;
+  if (!q) return null;
   return queueOutbox(async (job) => {
     await q.send(job);
   });
@@ -78,14 +82,21 @@ function mailOutbox(env: Env): Outbox | null {
 const mailSender = (env: Env): Mailer | null =>
   env.DEV_SIGNIN === "1" ? devMailer : mailerFor(env);
 
-/** The blob sweep's Queue (TEMPRA-81). */
+/**
+ * The blob sweep's Queue (TEMPRA-81). Required, but a deployment without it logs once and sends
+ * nothing rather than failing the cron (TEMPRA-245): the sweep's state stays in D1 for a later run.
+ */
 function sweepQueue(env: Env): SweepQueue {
-  const q = env.SWEEP_QUEUE as Queue<SweepMessage>;
+  const q = (env as unknown as { SWEEP_QUEUE?: Queue<SweepMessage> }).SWEEP_QUEUE;
+  const missing = () =>
+    warnOnce("SWEEP_QUEUE", "No SWEEP_QUEUE binding: the blob sweep sends nothing.");
   return {
     send: async (m) => {
+      if (!q) return missing();
       await q.send(m);
     },
     sendBatch: async (ms) => {
+      if (!q) return missing();
       if (ms.length) await q.sendBatch(ms.map((body) => ({ body })));
     },
   };
@@ -93,11 +104,12 @@ function sweepQueue(env: Env): SweepQueue {
 
 /**
  * The managed agent's Queue and its "replying" presence (TEMPRA-222): @tempra is on wherever it
- * has a model (TEMPRA-244: ANTHROPIC_API_KEY set), and off, unmentionable, without one.
+ * has a model (TEMPRA-244: ANTHROPIC_API_KEY set) and its queue (TEMPRA-245), and off,
+ * unmentionable, without either.
  */
 function managedDeps(env: Env): ManagedDeps | null {
-  if (!agentModel(env)) return null;
-  const q = env.AGENT_QUEUE as Queue<AgentJob>;
+  const q = optional(env).AGENT_QUEUE as Queue<AgentJob> | undefined;
+  if (!q || !agentModel(env)) return null;
   return {
     enqueue: async (job) => {
       await q.send(job);
@@ -115,6 +127,43 @@ function managedDeps(env: Env): ManagedDeps | null {
 function agentModel(env: Env): ModelClient | null {
   if (env.AGENT_MODEL === "fake" && env.DEV_SIGNIN === "1") return fakeModel();
   return env.ANTHROPIC_API_KEY ? anthropicModel(env.ANTHROPIC_API_KEY) : null;
+}
+
+/**
+ * The per-minute limits (v2 spec: Limits), by kind; renders share WRITE_LIMITER's 60 a minute
+ * under their own `render:` keys (TEMPRA-166). None bound: no limit at all (TEMPRA-245), so
+ * `rateLimit` is unset; a kind whose limiter is missing is let through. Either is logged once.
+ */
+function rateLimiter(env: Env): Deps["rateLimit"] {
+  const o = optional(env);
+  if (!o.WRITE_LIMITER && !o.REQUEST_LIMITER && !o.SESSION_LIMITER) {
+    warnOnce("limits", "No rate-limit bindings: nothing is limited per minute.");
+    return undefined;
+  }
+  return async (kind, key) => {
+    const [name, limiter] =
+      kind === "write" || kind === "render"
+        ? (["WRITE_LIMITER", o.WRITE_LIMITER] as const)
+        : kind === "session"
+          ? (["SESSION_LIMITER", o.SESSION_LIMITER] as const)
+          : (["REQUEST_LIMITER", o.REQUEST_LIMITER] as const);
+    if (!limiter) {
+      warnOnce(name, `No ${name} binding: those requests are not limited per minute.`);
+      return true;
+    }
+    return (await limiter.limit({ key })).success;
+  };
+}
+
+/** Metering to Analytics Engine; a no-op without USAGE (TEMPRA-245), and it never throws. */
+function meterTo(env: Env): (e: Parameters<typeof usagePoint>[0]) => void {
+  const usage = optional(env).USAGE;
+  return (e) => {
+    if (!usage) return;
+    try {
+      usage.writeDataPoint(usagePoint(e));
+    } catch {}
+  };
 }
 
 /**
@@ -141,11 +190,7 @@ const depsFor = (env: Env): Deps => {
       return result;
     }, caller);
   };
-  const meter: Deps["meter"] = (e) => {
-    try {
-      env.USAGE.writeDataPoint(usagePoint(e));
-    } catch {}
-  };
+  const meter: Deps["meter"] = meterTo(env);
   return {
     authenticate,
     accounts: invalidatingAccounts(d1Accounts(db), authCache),
@@ -155,20 +200,12 @@ const depsFor = (env: Env): Deps => {
     outbox: mailOutbox(env),
     notifications: d1Notifications(db),
     managed: managedDeps(env),
-    async rateLimit(kind, key) {
-      const limiter =
-        // Renders share WRITE_LIMITER's 60 a minute under their own `render:` keys (TEMPRA-166).
-        kind === "write" || kind === "render"
-          ? env.WRITE_LIMITER
-          : kind === "session"
-            ? env.SESSION_LIMITER
-            : env.REQUEST_LIMITER;
-      return (await limiter.limit({ key })).success;
-    },
+    rateLimit: rateLimiter(env),
     meter,
-    // Not bound in local dev (cloudflare.config.ts): every render answers "render unavailable".
-    renderDiagram: serviceRenderer((env as unknown as { RENDER?: RenderService }).RENDER, meter),
-    posterFrame: servicePoster((env as unknown as { RENDER?: RenderService }).RENDER, meter),
+    // Not bound in local dev, nor without `render: true` (cloudflare.config.ts): every render
+    // answers "render unavailable".
+    renderDiagram: serviceRenderer(optional(env).RENDER as RenderService | undefined, meter),
+    posterFrame: servicePoster(optional(env).RENDER as RenderService | undefined, meter),
     // Each blob put is recorded in D1 first, so the sweep never lists the bucket (TEMPRA-81).
     blobs: recordingBlobStore(r2BlobStore(env.BLOBS), d1BlobRefs(db)),
     // Scaled copies under variants/ in the same bucket (TEMPRA-153); reads only, so no recording.
@@ -384,11 +421,7 @@ export default {
         mailer: mailSender(env),
         sent: d1SentLog(env.DB),
         recordFailure: (day: string) => d1Notifications(env.DB).recordFailure(day),
-        meter: (e: { kind: "email"; account: string }) => {
-          try {
-            env.USAGE.writeDataPoint(usagePoint(e));
-          } catch {}
-        },
+        meter: meterTo(env),
         now: () => new Date(),
       };
       for (const msg of batch.messages) {

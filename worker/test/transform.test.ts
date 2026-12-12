@@ -176,6 +176,19 @@ describe("transform (TEMPRA-208)", () => {
     ).toContain("not_a_video");
   });
 
+  test("no render Worker: a poster says why, and how to add one by hand", async () => {
+    const s = setup();
+    // As index.ts wires it with no RENDER binding (TEMPRA-245).
+    s.deps.posterFrame = servicePoster(undefined);
+    const call = await connect(s.app);
+    await attachFile(s.app, call, "clips/demo.webm", sample("clip.webm"));
+    const r = await call("transform", { path: "clips/demo.webm", op: "poster" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("transform_unavailable");
+    expect(r.text).toContain("render Worker is not set up");
+    expect(r.text).toContain("clips/demo.poster.png");
+  });
+
   test("the poster client: unavailable without the binding, metered, never a throw", async () => {
     expect(
       await servicePoster(undefined)({ url: "https://x/v", time: 0 }, { account: "a" }),

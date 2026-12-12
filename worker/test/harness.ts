@@ -265,6 +265,13 @@ export function setup(
     authCache?: boolean;
     /** A fresh instance nobody has claimed (TEMPRA-244); by default the demo owner has. */
     unclaimed?: boolean;
+    /**
+     * Only the required parts (TEMPRA-245): no mailer and no mail queue, as without EMAIL; the
+     * harness never has limiters, @tempra, a render Worker or Images unless a test adds them.
+     */
+    minimal?: boolean;
+    /** Bindings and variables beside OAUTH_KV and SETUP_CODE (what `/api/v1/instance/parts` sees). */
+    env?: Record<string, unknown>;
   } = {},
 ) {
   const blobs = memoryBlobs();
@@ -489,12 +496,14 @@ export function setup(
       }
       await d1BlobRefs(d1).forget(doId, new Date());
     },
-    mailer: {
-      async send(msg) {
-        outbox.push(msg);
-      },
-    },
-    outbox: queuedMail,
+    mailer: opts.minimal
+      ? null
+      : {
+          async send(msg) {
+            outbox.push(msg);
+          },
+        },
+    outbox: opts.minimal ? null : queuedMail,
     meter: (e) => usage.push(e),
     blobs: recordingBlobStore(blobs, d1BlobRefs(d1)),
     library: (token, surface) => clientFor(token.library.do_id, token, surface),
@@ -504,7 +513,7 @@ export function setup(
   const worker = createWorker(() => deps);
   const kv = memoryKV();
   // The instance's setup code (TEMPRA-244): the demo owner has claimed it already.
-  const env = { OAUTH_KV: kv, SETUP_CODE: SETUP_CODE } as unknown as Env;
+  const env = { ...opts.env, OAUTH_KV: kv, SETUP_CODE: SETUP_CODE } as unknown as Env;
   /** What requests left running after their response (ctx.waitUntil), for tests to await. */
   const waits: Promise<unknown>[] = [];
   const settled = async () => {
