@@ -40,6 +40,8 @@ Read the pages a change touches before starting. When implementation shows a pag
 | `cd design && bun run build` | Regenerate `design/dist/` after editing `design/src/*.css` |
 | `cd app && bun run build` | Rebuild the SPA and the Worker's static assets; `bun run dev` there rebuilds on change |
 | `cd site && bun run dev` | The landing page locally; `bun run check`, `bun test`, `bun run build` there too |
+| `cd instance && bun run pack` | Build `@tempra/instance` and `create-tempra` and pack them into `instance/dist/` (`--out <dir>` for elsewhere) |
+| `cd instance && bun run smoke` | Pack, make a folder with the packed `create-tempra`, install the tarball there and run `deploy --dry-run` |
 
 ## Layout
 ```
@@ -54,6 +56,9 @@ app/             @tempra/app: the Svelte 5 SPA; build.ts writes dist/public/, th
 design/          @tempra/design: tokens, CSS, fonts and the Svelte components; dist/ is generated and committed
 editor/          @tempra/editor: the stored document tree, its text, anchors, links, diff; DOM-free, no editor
 admin/           @tempra/admin: the operator's portal (going away with the hosted service)
+instance/        @tempra/instance, the npm package an owner deploys: scripts/pack.ts packs the Worker bundle, the
+                 app's assets, the migrations, config.ts (defineTempra) and cli/ (the tempra CLI)
+create-tempra/   bun create tempra: writes an owner's instance folder; packed by instance/scripts/pack.ts
 site/            The landing page (Astro), its own project
 skills/tempra/SKILL.md  The agent skill for working in a library over MCP
 fixtures/        Google's four sample OKF bundles, vendored unchanged; do not edit
