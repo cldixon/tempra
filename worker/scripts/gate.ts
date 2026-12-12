@@ -5517,6 +5517,84 @@ async function bringIn(email: string, create: boolean): Promise<string[]> {
 }
 
 /**
+ * Sign-in through Cloudflare Access (TEMPRA-246). With email sign-in the Access path is a 404.
+ * Then the same instance again with SIGNIN=access in its .dev.vars: `/sign-in` sends the browser
+ * to the Access path, where local dev's form stands in for Access; an account the owner brought
+ * in is signed in, a stranger is told the instance is by invitation, and signing out ends the
+ * session. Stops the gate's first cf dev, so it runs last.
+ */
+async function accessSignIn(): Promise<string[]> {
+  const problems: string[] = [];
+  const ACCESS = "/sign-in/access";
+  const off = await fetch(`${base}${ACCESS}`, { redirect: "manual" });
+  if (off.status !== 404) problems.push(`with email sign-in, ${ACCESS} answers ${off.status}`);
+  problems.push(...(await bringIn("access@localhost", false)));
+
+  stopDev();
+  await dev.exited;
+  writeFileSync(
+    join(project, ".dev.vars"),
+    `DEV_SIGNIN=1\nSETUP_CODE=${SETUP_CODE}\nAGENT_MODEL=fake\nSIGNIN=access\n`,
+  );
+  const again = Bun.spawn(["bunx", "cf", "dev", "--port", String(port)], {
+    detached: true,
+    cwd: project,
+    env: { ...process.env, CF_SEND_TELEMETRY: "false", CI: "1" },
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  try {
+    await waitForHealth();
+    const sent = await fetch(`${base}/sign-in?next=%2Fagents`, { redirect: "manual" });
+    const to = sent.headers.get("Location");
+    if (sent.status !== 303 || to !== `${ACCESS}?next=%2Fagents`) {
+      problems.push(`/sign-in in access mode: ${sent.status} to ${to}`);
+    }
+    const form = await fetch(`${base}${ACCESS}?next=%2Fagents`, { redirect: "manual" });
+    if (form.status !== 200 || !(await form.text()).includes(`action="${ACCESS}"`)) {
+      problems.push(`${ACCESS} on loopback without a token: ${form.status}, no dev form`);
+    }
+    const enter = (email: string) =>
+      fetch(`${base}${ACCESS}`, {
+        method: "POST",
+        headers: { Origin: base },
+        body: new URLSearchParams({ email, next: "/agents" }),
+        redirect: "manual",
+      });
+    const invited = await enter("access@localhost");
+    const cookie = invited.headers.get("Set-Cookie")?.split(";")[0] ?? "";
+    if (invited.status !== 303 || invited.headers.get("Location") !== "/agents" || !cookie) {
+      problems.push(`an invited person through the Access path: ${invited.status}`);
+    } else {
+      const me = (await (await apiAs(cookie, "/api/v1/me")).json()) as { handle?: string };
+      if (me.handle !== "access") problems.push(`signed in as ${JSON.stringify(me)}`);
+      const out = await fetch(`${base}/sign-out`, {
+        method: "POST",
+        headers: { Origin: base, Cookie: cookie },
+        redirect: "manual",
+      });
+      if (out.status !== 303) problems.push(`/sign-out in access mode: ${out.status}`);
+      const after = await apiAs(cookie, "/api/v1/me");
+      if (after.status !== 401) problems.push(`the session after sign-out: ${after.status}`);
+    }
+    const stranger = await enter("nobody@localhost");
+    const said = await stranger.text();
+    if (stranger.status !== 403 || !said.includes("By invitation")) {
+      problems.push(`a stranger through the Access path: ${stranger.status}`);
+    }
+    if (stranger.headers.get("Set-Cookie")) problems.push("a stranger was given a session");
+  } finally {
+    try {
+      process.kill(-again.pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+    await again.exited;
+  }
+  return problems;
+}
+
+/**
  * Two accounts cannot see each other (v2 spec: Tenancy): a second person, brought in by the
  * owner's invitation (TEMPRA-244), may create a library only once the owner allows it, creates
  * one with a name the first already uses, and neither reaches the other's.
@@ -6309,6 +6387,13 @@ try {
   );
   for (const p of cap) console.log(`  - ${p}`);
   if (cap.length > 0) failed = true;
+  // Restarts cf dev with SIGNIN=access: nothing runs against the first one after this.
+  const access = await accessSignIn().catch((e) => [String(e)]);
+  console.log(
+    `${access.length === 0 ? "PASS" : "FAIL"} sign-in through the Access path: the invited come in, a stranger does not`,
+  );
+  for (const p of access) console.log(`  - ${p}`);
+  if (access.length > 0) failed = true;
 } catch (e) {
   failed = true;
   console.error(e);

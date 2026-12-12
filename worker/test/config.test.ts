@@ -433,6 +433,88 @@ describe("an instance from tempra.config.json", () => {
   });
 });
 
+// TEMPRA-246: how an instance signs in, bound as text vars for src/access-signin.ts.
+describe("sign-in through Cloudflare Access, from settings", () => {
+  type Env = Record<string, { value?: string }>;
+  async function env(settings: TempraSettings): Promise<Env> {
+    return (
+      (await (
+        await defineTempra(settings)({ isPreview: false } as never)
+      ).worker) as {
+        env: Env;
+      }
+    ).env;
+  }
+  const AUD = "a1b2c3d4e5f6";
+
+  test("access: the mode, the team as a full domain and the audience tag", async () => {
+    for (const team of ["acme", "acme.cloudflareaccess.com", " ACME.cloudflareaccess.com "]) {
+      const e = await env({ worker: "acme-docs", signin: "access", access: { team, aud: AUD } });
+      expect(e.SIGNIN?.value).toBe("access");
+      expect(e.ACCESS_TEAM?.value).toBe("acme.cloudflareaccess.com");
+      expect(e.ACCESS_AUD?.value).toBe(AUD);
+    }
+  });
+
+  test("email, or nothing said: email links, and no application", async () => {
+    for (const s of [{ worker: "acme-docs" }, { worker: "acme-docs", signin: "email" as const }]) {
+      const e = await env(s);
+      expect([e.SIGNIN?.value, e.ACCESS_TEAM?.value, e.ACCESS_AUD?.value]).toEqual([
+        "email",
+        "",
+        "",
+      ]);
+    }
+  });
+
+  test("the operator's deployments sign in by email", async () => {
+    for (const mode of [undefined, "production", "staging"]) {
+      const w = (await (await config({ isPreview: false, mode } as never)).worker) as { env: Env };
+      expect(w.env.SIGNIN?.value).toBe("email");
+      expect(w.env.ACCESS_TEAM?.value).toBe("");
+    }
+    expect(previewDeployment("7").signin).toBe("email");
+  });
+
+  test("the file's access, and TEMPRA_ACCESS_* over it field by field", () => {
+    const dir = dirWith({
+      worker: "acme-docs",
+      signin: "access",
+      access: { team: "acme", aud: "fromfile" },
+    });
+    expect(loadTempraConfig(dir, { env: {} }).access).toEqual({ team: "acme", aud: "fromfile" });
+    const ci = loadTempraConfig(dir, { env: { TEMPRA_ACCESS_AUD: AUD } });
+    expect(resolveDeployment(ci).access).toEqual({ team: "acme.cloudflareaccess.com", aud: AUD });
+    const fresh = loadTempraConfig(dirWith({ worker: "x" }), {
+      env: { TEMPRA_SIGNIN: "access", TEMPRA_ACCESS_TEAM: "acme", TEMPRA_ACCESS_AUD: AUD },
+    });
+    expect(resolveDeployment(fresh)).toMatchObject({
+      signin: "access",
+      access: { team: "acme.cloudflareaccess.com", aud: AUD },
+    });
+    // Both cleared: no application.
+    const cleared = loadTempraConfig(dir, {
+      env: { TEMPRA_ACCESS_TEAM: "", TEMPRA_ACCESS_AUD: "" },
+    });
+    expect(resolveDeployment(cleared).access).toBeUndefined();
+  });
+
+  test("a bad team or audience tag is refused", () => {
+    expect(() =>
+      resolveDeployment({ worker: "x", access: { team: "https://acme.example", aud: AUD } }),
+    ).toThrow(/access.team/);
+    expect(() => resolveDeployment({ worker: "x", access: { team: "acme", aud: "" } })).toThrow(
+      /access.aud/,
+    );
+  });
+});
+
+function dirWith(file: object | null): string {
+  const dir = mkdtempSync(join(tmpdir(), "tempra-instance-"));
+  if (file) writeFileSync(join(dir, "tempra.config.json"), JSON.stringify(file));
+  return dir;
+}
+
 // TEMPRA-243: rate-limit namespaces are account-wide, so instances on one account must not share.
 describe("rate-limit namespaces from the Worker's name", () => {
   test("deterministic, three apart from the operator's, and different per name", () => {

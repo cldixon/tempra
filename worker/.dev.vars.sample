@@ -9,6 +9,10 @@ DEV_SIGNIN=1
 # enters this code and their email its owner. Claim as dev@localhost after `bun run seed`.
 SETUP_CODE=local-setup-code
 #
+# Sign-in through Cloudflare Access (TEMPRA-246) instead of email links: uncomment to try it. On
+# localhost Access is not in front of /sign-in/access, so that page asks for an email instead.
+# SIGNIN=access
+#
 # The managed agent, @tempra (TEMPRA-222): "fake" runs it on a scripted stand-in with no network
 # (honored only with DEV_SIGNIN=1). For the real model, set ANTHROPIC_API_KEY here instead. It is
 # on whenever one of them is set, within the instance's daily cap (`bun run admin agent --usd 5`).

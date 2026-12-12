@@ -19,6 +19,17 @@ import { bindings, defineConfig, triggers, exports as workerExports } from "cf/c
 
 export type Signin = "access" | "email";
 
+/**
+ * The Cloudflare Access application that proves who signs in when `signin` is "access"
+ * (TEMPRA-246): its team domain (`<team>.cloudflareaccess.com`, the tokens' issuer; the bare team
+ * name is accepted) and its audience tag. scripts/access-app.ts makes the application and returns
+ * both. Neither is a secret: every token Access sends carries them.
+ */
+export interface AccessSettings {
+  team: string;
+  aud: string;
+}
+
 /** An instance's `tempra.config.json`. */
 export interface TempraFile {
   /** The Worker's name; also names every resource the instance makes. */
@@ -27,8 +38,13 @@ export interface TempraFile {
   domain?: string | null;
   /** The instance's name for people. Read and typed; the Worker binds no title yet. */
   title?: string;
-  /** How people sign in. Read and typed; nothing consumes it yet (sign-in is by email link). */
+  /**
+   * How people sign in (TEMPRA-246): "email" (links mailed from the instance, the default) or
+   * "access" (Cloudflare Access at one path, `/sign-in/access`; `access` names the application).
+   */
   signin?: Signin;
+  /** The Access application, when `signin` is "access". */
+  access?: AccessSettings;
   /**
    * Whether the instance runs the diagram render Worker. Read and typed; nothing consumes it yet:
    * RENDER is bound to `renderWorker` outside local dev whatever it says.
@@ -86,6 +102,8 @@ export interface Deployment {
   name: string;
   title?: string;
   signin?: Signin;
+  /** The Access application, its team as a full domain. */
+  access?: AccessSettings;
   /** Whether the render Worker is wanted (TempraFile.render); not consumed yet. */
   renders?: boolean;
   /** The diagram render Worker this deployment binds to as RENDER (TEMPRA-165, render/). */
@@ -162,6 +180,27 @@ function datasetName(worker: string): string {
   return `${worker.replace(/[^A-Za-z0-9_]/g, "_")}_usage`;
 }
 
+const ACCESS_DOMAIN = ".cloudflareaccess.com";
+
+/**
+ * The Access settings checked and the team made a full domain (`acme` or
+ * `acme.cloudflareaccess.com` alike give `acme.cloudflareaccess.com`); none for none.
+ */
+export function resolveAccess(a: Partial<AccessSettings> | undefined): AccessSettings | undefined {
+  if (!a) return undefined;
+  const team = (a.team ?? "").trim().toLowerCase();
+  const aud = (a.aud ?? "").trim();
+  if (!team && !aud) return undefined;
+  const name = team.endsWith(ACCESS_DOMAIN) ? team.slice(0, -ACCESS_DOMAIN.length) : team;
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
+    throw new Error(`access.team must be a Zero Trust team name, not ${JSON.stringify(a.team)}`);
+  }
+  if (!/^[A-Za-z0-9]+$/.test(aud)) {
+    throw new Error(`access.aud must be the Access application's audience tag`);
+  }
+  return { team: `${name}${ACCESS_DOMAIN}`, aud };
+}
+
 /** Settings with every resource named: the given names, else ones made from the Worker's. */
 export function resolveDeployment(s: TempraSettings): Deployment {
   const w = s.worker;
@@ -171,10 +210,12 @@ export function resolveDeployment(s: TempraSettings): Deployment {
   if (s.signin !== undefined && s.signin !== "access" && s.signin !== "email") {
     throw new Error(`signin must be "access" or "email", not ${JSON.stringify(s.signin)}`);
   }
+  const access = resolveAccess(s.access);
   return {
     name: w,
     ...(s.title !== undefined && { title: s.title }),
     ...(s.signin !== undefined && { signin: s.signin }),
+    ...(access && { access }),
     renders: s.render ?? false,
     render: s.renderWorker ?? `${w}-render`,
     ...(s.domain && { host: s.domain }),
@@ -306,6 +347,12 @@ export function workerConfig(
       // Nightly exports (exports/<library id>/<date>/) older than this are deleted; the newest stays.
       EXPORT_RETENTION_DAYS: bindings.text("30"),
 
+      // How people sign in (TEMPRA-246, src/access-signin.ts): "email" or "access", and for
+      // "access" the Access application's team domain and audience tag ("" for none). Not secrets.
+      SIGNIN: bindings.text(d.signin ?? "email"),
+      ACCESS_TEAM: bindings.text(d.access?.team ?? ""),
+      ACCESS_AUD: bindings.text(d.access?.aud ?? ""),
+
       // Storage per library, SQLite plus attachments (v2 spec: Limits).
       LIBRARY_STORAGE_MB: bindings.text("100"),
 
@@ -410,12 +457,18 @@ function node(): NodeModules {
 }
 
 /** Environment variables that override the file, for CI. */
-export const ENV: Record<keyof TempraFile, string> = {
+export const ENV: Record<Exclude<keyof TempraFile, "access">, string> = {
   worker: "TEMPRA_WORKER",
   domain: "TEMPRA_DOMAIN",
   title: "TEMPRA_TITLE",
   signin: "TEMPRA_SIGNIN",
   render: "TEMPRA_RENDER",
+};
+
+/** Environment variables that override the file's `access`, field by field; "" clears one. */
+export const ACCESS_ENV: Record<keyof AccessSettings, string> = {
+  team: "TEMPRA_ACCESS_TEAM",
+  aud: "TEMPRA_ACCESS_AUD",
 };
 
 /** The settings file's path: tempra.config.json in `dir`, or the file TEMPRA_CONFIG names. */
@@ -445,7 +498,7 @@ export function readConfigFile(dir: string, env = processEnv()): Partial<TempraF
 }
 
 /** One `TEMPRA_*` variable as the setting's type; "" clears an optional setting. */
-function fromEnv(key: keyof TempraFile, value: string): unknown {
+function fromEnv(key: keyof typeof ENV, value: string): unknown {
   if (key === "render") {
     if (value === "" || value === "false" || value === "0") return false;
     if (value === "true" || value === "1") return true;
@@ -469,9 +522,19 @@ export function loadTempraConfig(
 ): TempraFile {
   const file = readConfigFile(dir, env);
   const overrides: Partial<Record<keyof TempraFile, unknown>> = {};
-  for (const [key, name] of Object.entries(ENV) as [keyof TempraFile, string][]) {
+  for (const [key, name] of Object.entries(ENV) as [keyof typeof ENV, string][]) {
     const value = env[name];
     if (value !== undefined) overrides[key] = fromEnv(key, value);
+  }
+  // `access` merges field by field: CI may set the audience tag alone.
+  const accessEnv: Partial<AccessSettings> = {};
+  for (const [key, name] of Object.entries(ACCESS_ENV) as [keyof AccessSettings, string][]) {
+    const value = env[name];
+    if (value !== undefined) accessEnv[key] = value;
+  }
+  if (Object.keys(accessEnv).length > 0) {
+    const merged = { ...file?.access, ...accessEnv };
+    overrides.access = merged.team || merged.aud ? merged : undefined;
   }
   if (!file && overrides.worker === undefined && !allowDefaults) {
     throw new Error(
