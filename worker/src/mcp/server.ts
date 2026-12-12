@@ -519,7 +519,11 @@ export function buildServer(ctx: McpContext): McpServer {
     const img = await images.forModel(blob);
     if ("missing" in img) return [];
     if ("tooLarge" in img) {
-      return [line("Image too large to show here; download it from the URL above.")];
+      return [
+        line(
+          `Image too large to show here (${sizeText(img.size)}) and not scaled down; download it from the URL above.`,
+        ),
+      ];
     }
     ctx.meter?.({ kind: "read_image", library: token.library.id, bytes: img.bytes.byteLength });
     return [{ type: "image", data: toBase64(img.bytes), mimeType: img.media }];
@@ -1513,6 +1517,14 @@ export function buildServer(ctx: McpContext): McpServer {
         const r = ctx.poster
           ? await ctx.poster({ url, time }, picked.token.library.id)
           : { error: RENDER_UNAVAILABLE };
+        if ("error" in r && r.error === RENDER_UNAVAILABLE) {
+          // No render Worker on this instance, or it cannot be reached (TEMPRA-245).
+          throw new StoreError(
+            503,
+            "transform_unavailable",
+            `Posters are not made here: this instance's render Worker is not set up or cannot be reached. Upload a poster image beside the video as ${base}.poster.png instead.`,
+          );
+        }
         if ("error" in r) {
           // The render Worker's browser has no H.264 decoder (seen on a preview, 2026-10-27).
           const why =
