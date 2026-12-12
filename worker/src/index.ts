@@ -6,11 +6,9 @@ import { d1Authenticate } from "./auth";
 import { AuthCache, invalidatingAccounts } from "./authcache";
 import { d1BlobRefs } from "./blobrefs";
 import { makeClient, r2BlobStore, recordingBlobStore } from "./client";
-import { agentSpendThisMonth } from "./costs";
 import { routedDb, withD1Session } from "./d1session";
 import { type Caller, callerOf, FEED_SOCKETS_PER_ACCOUNT } from "./feed";
 import { deleteVariants, imagesService, r2VariantCache } from "./images";
-import type { SiteService } from "./legal";
 import { type Library, refuseFeed } from "./library";
 import { healthDigest } from "./library-health";
 import { d1SentLog, handleMailMessage, type MailJob, type Outbox, queueOutbox } from "./mail-queue";
@@ -24,13 +22,11 @@ import type { ModelClient } from "./managed/turn";
 import { d1Notifications } from "./notify";
 import { devMailer, flushMail } from "./notify-mail";
 import { operatorOps } from "./operator";
-import { counterName, Quota, quotaBackend, quotaGuarded } from "./quota";
 import { listRestores, RESTORE_ID, restoresPrefix } from "./recovery";
 import { type RenderService, servicePoster, serviceRenderer } from "./render";
 import { d1Sessions } from "./session";
 import type { Mailer } from "./signin";
 import {
-  digestText,
   handleSweepMessage,
   isSweepMessage,
   pruneAccounts,
@@ -95,8 +91,12 @@ function sweepQueue(env: Env): SweepQueue {
   };
 }
 
-/** The managed agent's Queue and its "replying" presence (TEMPRA-222). */
-function managedDeps(env: Env): ManagedDeps {
+/**
+ * The managed agent's Queue and its "replying" presence (TEMPRA-222): @tempra is on wherever it
+ * has a model (TEMPRA-244: ANTHROPIC_API_KEY set), and off, unmentionable, without one.
+ */
+function managedDeps(env: Env): ManagedDeps | null {
+  if (!agentModel(env)) return null;
   const q = env.AGENT_QUEUE as Queue<AgentJob>;
   return {
     enqueue: async (job) => {
@@ -123,26 +123,11 @@ function agentModel(env: Env): ModelClient | null {
  */
 const authCache = new AuthCache();
 let authenticate: ReturnType<typeof d1Authenticate> | undefined;
-/** The monthly quotas' tally (TEMPRA-232): one per isolate, so it outlives a request. */
-let quota: Quota | undefined;
 
 const depsFor = (env: Env): Deps => {
   // Each query in the request's D1 session (TEMPRA-85, d1session.ts), the binding outside one.
   const db = routedDb(env.DB);
   authenticate ??= d1Authenticate(db, Date.now, authCache.ms, authCache.tokens);
-  quota ??= new Quota(
-    quotaBackend(
-      db,
-      // The account's AccountFeeds object by user id, apart from its feed leases (by handle).
-      (userId) => {
-        const ns = env.ACCOUNT_FEEDS as DurableObjectNamespace<AccountFeeds>;
-        return ns.get(ns.idFromName(counterName(userId)));
-      },
-      mailOutbox(env),
-      d1Notifications(db),
-    ),
-    { origin: env.APP_ORIGIN },
-  );
   // `caller` is the agent behind the calls, for presence on the feed (TEMPRA-219); null for a
   // person, and for the Worker's own calls (downloads, maintenance).
   const client = (doId: string, caller: Caller | null = null) => {
@@ -182,7 +167,6 @@ const depsFor = (env: Env): Deps => {
     },
     meter,
     // Not bound in local dev (cloudflare.config.ts): every render answers "render unavailable".
-    site: (env as unknown as { SITE?: SiteService }).SITE ?? null,
     renderDiagram: serviceRenderer((env as unknown as { RENDER?: RenderService }).RENDER, meter),
     posterFrame: servicePoster((env as unknown as { RENDER?: RenderService }).RENDER, meter),
     // Each blob put is recorded in D1 first, so the sweep never lists the bucket (TEMPRA-81).
@@ -280,10 +264,7 @@ const depsFor = (env: Env): Deps => {
         return obj ? { body: obj.body, size: obj.size } : null;
       },
     },
-    quota,
-    // Every surface's writes pass the monthly quotas first (TEMPRA-232); reads go straight on.
-    library: (token, surface) =>
-      quotaGuarded(quota, token, client(token.library.do_id, callerOf(token, surface))),
+    library: (token, surface) => client(token.library.do_id, callerOf(token, surface)),
     feed: async (doId, request, { prefix, account }) => {
       // A place under the account's cap first (feed-leases.ts), then the library's own cap.
       const lease = crypto.randomUUID();
@@ -333,10 +314,6 @@ export class Operator extends WorkerEntrypoint<Env> {
   invite(operator: string, email: string) {
     return this.ops(operator).invite(email);
   }
-  decide(operator: string, email: string, decision: "invited" | "dismissed") {
-    if (decision !== "invited" && decision !== "dismissed") throw new Error("Approve or dismiss.");
-    return this.ops(operator).decide(email, decision);
-  }
   activity(operator: string) {
     return this.ops(operator).activity();
   }
@@ -352,8 +329,8 @@ export default {
 
   /**
    * The crons in cloudflare.config.ts: every 5 minutes the batched notification mail (TEMPRA-74);
-   * daily the blob sweep and the operator digest (v2 spec: A3). People's digests went with
-   * TEMPRA-189.
+   * daily the blob sweep and the account rows' pruning, its result logged (the operator's digest
+   * went with the hosted service, TEMPRA-244).
    */
   async scheduled(controller, env) {
     // Queued on MAIL_QUEUE (TEMPRA-89); local dev's consumer keeps it in the dev outbox.
@@ -385,30 +362,13 @@ export default {
       prune: () => pruneAccounts(env.DB, new Date()),
       now: new Date(),
     });
-    // @tempra's spend this month (TEMPRA-233); a failed read only leaves the line out.
-    try {
-      result.agentSpend = await agentSpendThisMonth(env.DB, new Date());
-    } catch (e) {
-      console.error(JSON.stringify({ agent_spend: String(e) }));
-    }
-    // The waitlist (v2 spec: Accounts and sign-in): the digest counts who waits, past the notice cap.
-    const waiting = (await d1Accounts(env.DB).waitlist()).length;
-    if (waiting) result.attention.push(`${waiting} waiting on the waitlist: /waitlist`);
     // Notification mail that failed yesterday (bounces, as far as sending tells us).
     const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
     const failed = await mail.notifications.failures(yesterday);
     if (failed)
       result.attention.push(`${failed} mails failed to send on ${yesterday}, after their retries`);
+    // To the Worker's logs, where the owner looks (`bun run logs`).
     console.log(JSON.stringify({ sweep: result }));
-    if (result.attention.length && env.OPERATOR_EMAIL && outbox) {
-      await outbox.send({
-        key: `digest:${new Date().toISOString().slice(0, 10)}`,
-        kind: "operator",
-        to: env.OPERATOR_EMAIL,
-        subject: `Tempra digest: ${result.attention.length} to look at`,
-        text: digestText(result),
-      });
-    }
   },
 
   /**

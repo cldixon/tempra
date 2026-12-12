@@ -7,14 +7,13 @@ import { exportFormat, nightlyBundle } from "../export-bundle";
 import { basename, dirname } from "../format/paths";
 import { isRouteName } from "../handles";
 import { VARIANT_EDGES } from "../images";
-import { fromSite } from "../legal";
 import { mailKey } from "../mail-queue";
 import { renderMail } from "../mail-template";
 import { esc, messageBody, messagePage, type Onward, PAGE_HEADERS, page } from "../oauth/pages";
 import { fromThisSite } from "../origin";
 import { byteRange } from "../range";
 import { LINK_MINUTES, readCookie, SESSION_COOKIE } from "../session";
-import { devSignIn, signedIn, signedInTo } from "../signin";
+import { devSignIn, signedIn, signedInTo, toClaim } from "../signin";
 import { StoreError } from "../store/errors";
 import {
   type Authorized,
@@ -114,7 +113,7 @@ function errorPage(status: number, message: string, onward?: Onward): Response {
 function ui(
   deps: (env: Cloudflare.Env) => Deps,
   handler: (p: Page) => Promise<Response>,
-  signedOut?: (c: C, d: Deps) => Promise<Response> | null,
+  signedOut?: (c: C, d: Deps) => Promise<Response | null> | null,
 ) {
   return async (c: C) => {
     const owner = c.req.param("owner");
@@ -354,7 +353,7 @@ export function registerUiRoutes<E extends AppEnv>(
   const get = (
     path: string,
     handler: (p: Page) => Promise<Response>,
-    signedOut?: (c: C, d: Deps) => Promise<Response> | null,
+    signedOut?: (c: C, d: Deps) => Promise<Response | null> | null,
   ) => app.get(path, ui(deps, handler, signedOut) as never);
   /**
    * The SPA's shell, with the page's first API answers in it (TEMPRA-175, boot.ts): each made in
@@ -394,8 +393,8 @@ export function registerUiRoutes<E extends AppEnv>(
       }
       return shell(p);
     },
-    // Signed out, the root is the landing page (TEMPRA-276, legal.ts), when the site is bound.
-    (c, d) => (d.site ? fromSite(d.site, c.req.raw) : null),
+    // Signed out, the root is sign-in; while nobody owns the instance, the claim (TEMPRA-244).
+    async (_c, d) => ((await d.accounts.instance()).owner ? null : toClaim()),
   );
   for (const path of ["/welcome", "/agents", "/account", "/invitations"]) {
     get(path, shell);

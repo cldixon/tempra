@@ -69,6 +69,10 @@ describe("D1 indexes (TEMPRA-78)", () => {
       "SELECT library FROM grant_libraries WHERE grant_id = ? AND user = ?",
     "delete a library's connection rows": "DELETE FROM grant_libraries WHERE library = ?",
     "delete an account's connection rows": "DELETE FROM grant_libraries WHERE user = ?",
+    // An instance (TEMPRA-244): who may sign in, and @tempra's spend today across it.
+    "may sign in": `SELECT EXISTS (SELECT 1 FROM users WHERE email = ?1)
+      OR EXISTS (SELECT 1 FROM invites WHERE email = ?1) AS ok`,
+    "@tempra's spend today": "SELECT COALESCE(SUM(micro_usd), 0) FROM agent_usage WHERE day = ?",
     // The blob sweep (TEMPRA-81, TEMPRA-91): what a normal day runs.
     "sweep: libraries holding deletion": `SELECT COUNT(*) FROM blob_ref_libraries s
       JOIN libraries l ON l.do_id = s.library WHERE s.counted IS NULL OR s.pending IS NOT NULL`,
@@ -91,6 +95,7 @@ describe("D1 indexes (TEMPRA-78)", () => {
     expect(plan(db, queries["sign-in rate limit"]).join()).toContain("sign_in_links_ip");
     expect(plan(db, queries["prune links"]).join()).toContain("sign_in_links_created");
     expect(plan(db, queries["token count"]).join()).toContain("tokens_created_by");
+    expect(plan(db, queries["@tempra's spend today"]).join()).toContain("agent_usage_day");
     expect(plan(db, queries["token count"]).join()).toContain("tokens_library");
   });
 
@@ -116,6 +121,7 @@ describe("the account's tokens (union over owner and minter)", () => {
     db.run(
       "INSERT INTO users (id, email, actor, handle) VALUES ('bob', 'bob@x', 'human:bob', 'bob')",
     );
+    db.run("UPDATE users SET may_create_libraries = 1");
     const accounts = d1Accounts(d1);
     const annLib = await accounts.createLibrary("notes", { id: "ann", handle: "ann" });
     const bobLib = await accounts.createLibrary("plans", { id: "bob", handle: "bob" });

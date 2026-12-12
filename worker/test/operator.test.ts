@@ -5,22 +5,13 @@ import { ORIGIN, setup } from "./harness";
 // The operator's portal (TEMPRA-278, tempra-dev decisions/an-admin-portal.md): what admin/ calls
 // through the Operator entrypoint, here on the harness's real account SQL.
 
-type S = ReturnType<typeof setup>;
-
 const settle = () => new Promise((r) => setTimeout(r, 10));
 
 function world() {
   const s = setup();
-  Object.assign(s.env, { SIGNUP: "invite", OPERATOR_EMAIL: "owner@example.com" });
+  Object.assign(s.env, { OPERATOR_EMAIL: "owner@example.com" });
   return { s, ops: operatorOps(s.deps, ORIGIN) };
 }
-
-const ask = (s: S, email: string) =>
-  s.anon.request("/sign-in", {
-    method: "POST",
-    headers: { Origin: ORIGIN },
-    body: new URLSearchParams({ email }),
-  });
 
 describe("the operator's portal", () => {
   test("invite adds the email, mails them once, and lists them as not signed up", async () => {
@@ -40,7 +31,7 @@ describe("the operator's portal", () => {
     const people = await ops.people();
     expect(people.notYet.map((p) => p.email)).toEqual(["friend@example.com"]);
     expect(people.signedUp).toEqual([]);
-    expect(await s.accounts.mayJoin("friend@example.com", "invite")).toBe(true);
+    expect(await s.accounts.mayJoin("friend@example.com")).toBe(true);
   });
 
   test("an invited email that made an account moves to signed up, with when", async () => {
@@ -53,28 +44,6 @@ describe("the operator's portal", () => {
     expect(people.signedUp[0]).toMatchObject({ email: "friend@example.com", handle: user.handle });
     expect(people.signedUp[0]?.created).toBeTruthy();
     expect(people.signedUp[0]?.invited).toBeTruthy();
-  });
-
-  test("the waitlist: waiting, approve (mailed) and dismiss", async () => {
-    const { s, ops } = world();
-    await ask(s, "asked@example.com");
-    await ask(s, "spam@example.com");
-    await settle();
-    expect((await ops.people()).waiting.map((w) => w.email)).toEqual([
-      "asked@example.com",
-      "spam@example.com",
-    ]);
-    s.outbox.length = 0;
-    expect(await ops.decide("asked@example.com", "invited")).toBe("invited");
-    expect(await ops.decide("asked@example.com", "invited")).toBe("missing");
-    expect(await ops.decide("spam@example.com", "dismissed")).toBe("dismissed");
-    await settle();
-    expect(s.outbox.map((m) => [m.to, m.text.split("\n")[0]])).toEqual([
-      ["asked@example.com", "You're in"],
-    ]);
-    const people = await ops.people();
-    expect(people.waiting).toEqual([]);
-    expect(people.notYet.map((p) => p.email)).toEqual(["asked@example.com"]);
   });
 
   test("the invitation signs in with one click, once, within 7 days (TEMPRA-287)", async () => {
@@ -138,13 +107,6 @@ describe("the operator's portal", () => {
     expect(await unknown.text()).toContain("expired or was already used");
   });
 
-  test("inviting someone who is waiting decides them too", async () => {
-    const { s, ops } = world();
-    await ask(s, "asked@example.com");
-    expect(await ops.invite("asked@example.com")).toBe("invited");
-    expect((await ops.people()).waiting).toEqual([]);
-  });
-
   test("activity counts people by session and agents by when they were seen", async () => {
     const { s, ops } = world();
     const now = Date.now();
@@ -163,15 +125,11 @@ describe("the operator's portal", () => {
   });
 });
 
-describe("the app's /waitlist", () => {
-  test("sends the operator to the portal where there is one, and no one else", async () => {
+describe("the app's /waitlist (TEMPRA-244: no waitlist)", () => {
+  test("is gone, for the owner too", async () => {
     const { s } = world();
     Object.assign(s.env, { ADMIN_ORIGIN: "https://admin.tempra.dev" });
-    const r = await s.app.request("/waitlist");
-    expect(r.status).toBe(302);
-    expect(r.headers.get("Location")).toBe("https://admin.tempra.dev/");
-    const { app: other } = await s.stranger();
-    expect((await other.request("/waitlist")).status).toBe(404);
+    expect((await s.app.request("/waitlist")).status).toBe(404);
   });
 });
 

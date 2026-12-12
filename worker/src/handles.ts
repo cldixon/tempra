@@ -9,9 +9,8 @@ import { StoreError } from "./store/errors";
 const SYNTAX = /^[a-z0-9](?:[a-z0-9]|[-_](?=[a-z0-9])){1,38}$/;
 
 /**
- * Top-level routes, now or likely later; a handle here would sit beside them in URLs. The landing
- * page shares the top level since TEMPRA-276 (legal.ts SITE_PATHS), so a new page there reserves
- * its name here first.
+ * Top-level routes, now or likely later; a handle here would sit beside them in URLs. Names the
+ * landing page once had at the top level (terms, privacy) stay reserved.
  */
 const ROUTES = [
   "-",
@@ -30,6 +29,7 @@ const ROUTES = [
   "callback",
   "careers",
   "changelog",
+  "claim",
   "community",
   "connect",
   "contact",

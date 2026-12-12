@@ -116,6 +116,7 @@ describe("OAuth for MCP clients", () => {
     const s = setup();
     // An account with no libraries yet: approving creates one named notes.
     const fresh = await s.accounts.user("fresh@example.com");
+    await s.accounts.setMayCreateLibraries(fresh.id, true);
     const cookie = `${SESSION_COOKIE}=${s.sessionFor(fresh.id)}`;
     const asFresh: App = {
       request: (input, init) => {
@@ -224,6 +225,7 @@ describe("OAuth for MCP clients", () => {
       "agents",
       "libraries",
       "handle_holds",
+      "instance",
       "users",
     ]) {
       db.run(`DELETE FROM ${t}`);
@@ -242,7 +244,7 @@ describe("OAuth for MCP clients", () => {
 
   test("deleting the library, or the account, revokes its connections", async () => {
     for (const how of ["library", "account"] as const) {
-      const { app } = setup();
+      const { app, db } = setup();
       const clientId = await register(app);
       const flow = await begin(app, clientId);
       const done = await submit(app, flow, approve);
@@ -256,6 +258,8 @@ describe("OAuth for MCP clients", () => {
         how === "library"
           ? ["/api/v1/libraries/owner/demo/delete", "demo"]
           : ["/api/v1/account/delete", "owner"];
+      // The instance's owner cannot delete their account (TEMPRA-244): this one gives it up first.
+      if (how === "account") db.run("UPDATE instance SET owner = NULL");
       const del = await api(app, path, "POST", { confirm });
       expect(del.status).toBe(204);
       const r = await app.request("/mcp", {
@@ -495,6 +499,7 @@ describe("OAuth for MCP clients", () => {
       "agents",
       "libraries",
       "handle_holds",
+      "instance",
       "users",
     ]) {
       db.run(`DELETE FROM ${t}`);

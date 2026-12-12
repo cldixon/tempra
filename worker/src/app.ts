@@ -13,6 +13,7 @@ import {
 import { tokenAgent } from "./agents";
 import type { Authenticate, TokenInfo } from "./auth";
 import type { AuthCache } from "./authcache";
+import { registerClaimRoutes } from "./claim";
 import {
   type BlobStore,
   bundleFiles,
@@ -32,7 +33,6 @@ import type { JsonObject } from "./format/types";
 import { hostsFrom, ownHostnames } from "./hosts";
 import type { Images } from "./images";
 import { registerInboxApi } from "./inbox-api";
-import { registerLegalRoutes, type SiteService } from "./legal";
 import { deleteLibrary } from "./lifecycle";
 import type { Outbox } from "./mail-queue";
 import type { ManagedDeps } from "./managed/agent";
@@ -45,7 +45,7 @@ import { fromThisSite } from "./origin";
 import type { RestoreOutcome, RestoreRecord } from "./recovery";
 import type { PosterFrame, RenderContext, RenderDiagram } from "./render";
 import { readCookie, SESSION_COOKIE, type Sessions } from "./session";
-import { type Mailer, registerSignInRoutes } from "./signin";
+import { EMAIL, type Mailer, registerSignInRoutes } from "./signin";
 import { threadKind } from "./store/comments";
 import { StoreError } from "./store/errors";
 import type { ReadSurface } from "./store/reads";
@@ -87,7 +87,6 @@ import {
   type UsageDeps,
 } from "./usage";
 import { maybeGunzip, readTar } from "./util/tar";
-import { registerWaitlistRoutes } from "./waitlist";
 
 /** What the app needs from the platform; production wires D1, the DO and R2, tests fakes. */
 export interface Deps extends UsageDeps {
@@ -107,9 +106,8 @@ export interface Deps extends UsageDeps {
    */
   mailer?: Mailer | null;
   /**
-   * Queues mail nobody waits on (TEMPRA-89, mail-queue.ts): invitations, notification batches,
-   * quota notices, the waitlist's and the operator's; the MAIL_QUEUE consumer sends them with
-   * retries. None: no such mail.
+   * Queues mail nobody waits on (TEMPRA-89, mail-queue.ts): invitations and notification
+   * batches; the MAIL_QUEUE consumer sends them with retries. None: no such mail.
    */
   outbox?: Outbox | null;
   /**
@@ -131,12 +129,6 @@ export interface Deps extends UsageDeps {
    * fetch. Tests pass a double.
    */
   fetch?: FetchFn;
-  /**
-   * The landing page's Worker (site/, the SITE service binding; TEMPRA-276, legal.ts): `/` for
-   * people signed out and the site's own paths. Absent (local dev, tests), signed-out `/` goes to
-   * sign-in and /terms and /privacy redirect to tempra.dev.
-   */
-  site?: SiteService | null;
   /** Checks for /healthz: each dependency's name and "ok" or what failed. */
   health?: () => Promise<Record<string, string>>;
   /** Nightly exports in R2 (spec: Backups and recovery), for the UI. */
@@ -1081,7 +1073,6 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     const ref = c.var.token.library;
     const accounts = c.var.deps.accounts;
     const owner = c.var.token.role === "owner";
-    const lib = c.var.deps.managed ? await accounts.library(ref.owner, ref.slug) : null;
     return c.json({
       owner: ref.owner,
       role: c.var.token.role,
@@ -1091,7 +1082,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
         created,
       })),
       // The library's managed agents a comment can mention (TEMPRA-222): @tempra when it is on.
-      agents: (await managedAgents(c.var.deps, lib?.ownerId).catch(() => [])).map((a) => a.name),
+      agents: managedAgents(c.var.deps).map((a) => a.name),
       // Pending invitations are the owner's to see.
       ...(owner ? { invitations: await accounts.libraryInvitations(ref.id) } : {}),
     });
@@ -1107,7 +1098,15 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     const accounts = c.var.deps.accounts;
     const ref = c.var.token.library;
     const byEmail = to.includes("@") && !to.startsWith("@");
-    const invitee = await accounts.findAccount(byEmail ? { email: to } : { handle: to });
+    let invitee = await accounts.findAccount(byEmail ? { email: to } : { handle: to });
+    // The instance's owner brings a new person in by inviting their email (TEMPRA-244): the
+    // account is made now, so they can sign in, and the invitation waits for them there. Anyone
+    // else's email invitation reaches only people already here.
+    if (!invitee && byEmail && EMAIL.test(to.toLowerCase()) && to.length <= 254) {
+      const { owner } = await accounts.instance();
+      if (owner && owner === c.var.token.created_by)
+        invitee = await accounts.user(to.toLowerCase());
+    }
     if (!invitee) {
       // An email is never confirmed or denied as an account: the answer is the same either way.
       if (byEmail) return c.json({ sent: "if_account" }, 202);
@@ -1345,7 +1344,11 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   // Who the caller acts as: the signed-in person, or the person a human: token acts for.
   app.get("/api/v1/me", async (c) => {
     const { d, user } = await human(c);
-    const account = await d.accounts.account(user.id);
+    const [account, instance, create] = await Promise.all([
+      d.accounts.account(user.id),
+      d.accounts.instance(),
+      d.accounts.mayCreateLibraries(user.id),
+    ]);
     if (!account) throw new StoreError(401, "no_account", "This account no longer exists.");
     return c.json({
       email: account.email,
@@ -1353,7 +1356,40 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
       name: account.name ?? null,
       actor: account.actor,
       theme: themeOf(account.theme),
+      // The instance's owner runs it (TEMPRA-244): owner-only settings follow this.
+      owner: instance.owner === account.id,
+      // New library is offered only to someone who may create one.
+      create_libraries: create,
     });
+  });
+
+  // ------------------------------------------------------------------ the instance's owner
+  // The owner runs the instance (TEMPRA-244; the settings page is TEMPRA-323): its people and
+  // who of them may create libraries. A session only, and the owner's alone; anyone else is 404.
+  const instanceOwner = async (c: C) => {
+    const { d, user, session } = await human(c);
+    if (!session || (await d.accounts.instance()).owner !== user.id) {
+      throw new StoreError(404, "no_route", "No such route.");
+    }
+    return { d, user };
+  };
+
+  app.get("/api/v1/instance/people", async (c) => {
+    const { d } = await instanceOwner(c);
+    return c.json({ people: await d.accounts.instancePeople() });
+  });
+
+  app.put("/api/v1/instance/people/:handle", async (c) => {
+    const { d } = await instanceOwner(c);
+    const body = await c.req.json<{ create_libraries?: unknown }>().catch(() => ({}));
+    const allowed = (body as { create_libraries?: unknown }).create_libraries;
+    if (typeof allowed !== "boolean") {
+      throw new StoreError(400, "bad_request", "`create_libraries` is true or false.");
+    }
+    const person = await d.accounts.findAccount({ handle: c.req.param("handle") });
+    if (!person) throw new StoreError(404, "no_account", "No such person here.");
+    await d.accounts.setMayCreateLibraries(person.id, allowed);
+    return c.json({ handle: person.handle, create_libraries: allowed });
   });
 
   app.get("/api/v1/libraries", async (c) => {
@@ -1671,9 +1707,8 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   // ------------------------------------------------------------------ apps (OAuth consent)
 
   // /mcp itself is served by the OAuth provider (worker.ts), which checks tokens first.
-  registerLegalRoutes(app, deps);
+  registerClaimRoutes(app, deps);
   registerSignInRoutes(app, deps);
-  registerWaitlistRoutes(app, deps);
   registerAppRoutes(app, deps);
   registerUiRoutes(app, deps, { open: openUploadGrant, receive: receiveUpload });
 

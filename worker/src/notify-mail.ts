@@ -43,8 +43,6 @@ export function itemLink(
   i: Pick<Item, "kind" | "place" | "path"> & { thread?: string | null },
 ): string {
   if (i.kind === "invitation") return `${origin}/invitations`;
-  // The account's monthly quotas (TEMPRA-232): the Account page's usage.
-  if (i.kind === "quota") return `${origin}/account#usage`;
   // A library thread (TEMPRA-222) opens on the library's home.
   if (!i.path && i.thread) return `${origin}/${i.place}/#thread-${encodeURIComponent(i.thread)}`;
   if (!i.path) return `${origin}/${i.place}/`;
@@ -187,7 +185,7 @@ export async function flushMail(d: MailDeps, opts: { force?: boolean } = {}) {
 // ---------------------------------------------------------------- local dev
 
 /**
- * Local dev (DEV_SIGNIN=1): queued mail (notifications, invitations, quota notices) is kept here
+ * Local dev (DEV_SIGNIN=1): queued mail (notifications, invitations) is kept here
  * by the MAIL_QUEUE consumer and shown at /_dev/mail instead of being sent, as sign-in links are
  * shown on the page. One isolate in `cf dev`; newest first.
  */

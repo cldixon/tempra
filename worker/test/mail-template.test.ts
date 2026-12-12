@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { brand } from "@tempra/design/brand";
 import { bindingMailer, type MailBinding, renderMail } from "../src/mail-template";
 import { invitationMail } from "../src/operator";
-import { onTheListMail, operatorNotice, signInMail } from "../src/signin";
+import { signInMail } from "../src/signin";
 
 // The one mail template (TEMPRA-287, tempra-dev v2/accounts.md, The email).
 
@@ -74,17 +74,13 @@ describe("the mail template", () => {
       "Sign in to Tempra\n\nOpen the link, or enter the code on the page that asked for it.",
     );
     expect(signIn.text).toContain("Works once, within 15 minutes. Didn't ask? Ignore this email.");
-    expect(onTheListMail().text).toBe(
-      "You're on the list\n\nThanks for asking to join Tempra. We'll email you here when you're in.\n\nDidn't ask? Ignore this email.\n",
+    const youreIn = invitationMail("https://t.example/sign-in/link?t=2", "https://t.example");
+    expect(youreIn.text).toContain(
+      "You're in\n\nYou're invited to Tempra. The button signs you in.",
     );
-    const youreIn = invitationMail("https://t.example/sign-in/link?t=2", "https://t.example", true);
-    expect(youreIn.text).toContain("You're in\n\nYou asked to join Tempra, and you're in.");
     expect(youreIn.text).toContain("Sign in to Tempra:\nhttps://t.example/sign-in/link?t=2");
     expect(youreIn.text).toContain("After that, sign in with this email at t.example.");
-    const notice = operatorNotice("bo@example.org", "https://admin.example", "https://t.example");
-    expect(notice.text).toStartWith("bo@example.org asked to join\n\n");
-    expect(notice.text).toContain("Open People:\nhttps://admin.example/");
-    for (const m of [signIn, onTheListMail(), youreIn, notice]) {
+    for (const m of [signIn, youreIn]) {
       expect(m.html).toContain("@media (prefers-color-scheme:dark)");
     }
   });

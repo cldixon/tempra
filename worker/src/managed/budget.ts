@@ -1,7 +1,8 @@
 /**
  * What the managed agent spends (TEMPRA-222; tempra-dev: agents/managed-agent, Guard rails): each
- * model response's usage at list price, kept per account and UTC day in D1 (`agent_usage`), and
- * checked against the account's daily cap (limits.ts `agent_daily_usd`) before every model call.
+ * model response's usage at list price, kept per library owner and UTC day in D1 (`agent_usage`),
+ * and checked against the instance's daily cap (D1 `instance`, TEMPRA-244) before every model
+ * call.
  */
 
 /** List prices, US dollars per million tokens: input, output, cache reads, cache writes (1.25x). */
@@ -31,18 +32,18 @@ export function costMicros(u: Usage): number {
 export const usageDay = (at: Date) => at.toISOString().slice(0, 10);
 
 export interface AgentBudget {
-  /** What the account's agent turns have cost on `day`, in millionths of a dollar. */
-  spent(user: string, day: string): Promise<number>;
+  /** What the agent's turns have cost on `day` across the instance, in millionths of a dollar. */
+  spent(day: string): Promise<number>;
   /** Adds one model call's cost; `turn` counts a turn begun. */
   charge(user: string, day: string, micro: number, turn?: boolean): Promise<void>;
 }
 
 export function d1AgentBudget(db: D1Database): AgentBudget {
   return {
-    async spent(user, day) {
+    async spent(day) {
       const row = await db
-        .prepare("SELECT micro_usd FROM agent_usage WHERE user = ? AND day = ?")
-        .bind(user, day)
+        .prepare("SELECT COALESCE(SUM(micro_usd), 0) AS micro_usd FROM agent_usage WHERE day = ?")
+        .bind(day)
         .first<{ micro_usd: number }>();
       return row?.micro_usd ?? 0;
     },

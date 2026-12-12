@@ -42,12 +42,10 @@ export function frame(title: string, body: string): string {
 <main id="main" class="public-main">${body}</main></body></html>`;
 }
 
-/** What an invite or a decision did, said on the page after it. */
+/** What an invite did, said on the page after it. */
 const SAID: Record<Outcome, { ok: boolean; text: (email: string) => string }> = {
   invited: { ok: true, text: (e) => `${e} is invited and has been emailed.` },
   already: { ok: true, text: (e) => `${e} was already invited; no email sent.` },
-  dismissed: { ok: true, text: (e) => `${e} dismissed.` },
-  missing: { ok: false, text: (e) => `${e} was not waiting.` },
   bad_email: { ok: false, text: (e) => `"${e}" does not look like an email address.` },
   mail_failed: {
     ok: false,
@@ -77,11 +75,6 @@ function table(caption: string, head: string[], rows: string[][], empty: string)
 ${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("\n")}
 </tbody></table>`;
 }
-
-const decideForm = (email: string) => `<form method="post" action="/decide">
-<input type="hidden" name="email" value="${esc(email)}">
-<button type="submit" name="decision" value="invited" aria-label="Approve ${esc(email)}">Approve</button>
-<button type="submit" name="decision" value="dismissed" aria-label="Dismiss ${esc(email)}">Dismiss</button></form>`;
 
 /** Daily accounts with agents at work, as bars: an SVG with no style, its ink the text's. */
 export function chart(days: Day[]): string {
@@ -134,14 +127,7 @@ export function home(view: {
 }): string {
   const p = view.people;
   const lists = p
-    ? `<section aria-labelledby="waiting"><h2 id="waiting">Waiting (${p.waiting.length})</h2>
-${table(
-  "Waiting",
-  ["Email", "Asked", "Decision"],
-  p.waiting.map((w) => [esc(w.email), time(w.asked), decideForm(w.email)]),
-  "Nobody is waiting.",
-)}</section>
-<section aria-labelledby="signed-up"><h2 id="signed-up">Signed up (${p.signedUp.length})</h2>
+    ? `<section aria-labelledby="signed-up"><h2 id="signed-up">Signed up (${p.signedUp.length})</h2>
 ${table(
   "Signed up",
   ["Email", "Handle", "Invited", "Signed up"],

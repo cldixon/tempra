@@ -1,5 +1,4 @@
 import type { ActedBy, AgentKey } from "../agents";
-import type { Limits } from "../limits";
 
 /**
  * The library's managed agent, @tempra (TEMPRA-222; tempra-dev: agents/managed-agent,
@@ -28,12 +27,6 @@ export interface ManagedAgent {
 }
 
 export const TEMPRA: ManagedAgent = { id: AGENT_HANDLE, name: AGENT_HANDLE };
-
-/**
- * Whether the agent is on for an account (the owner of the library it is asked in): off unless
- * the operator gives the account a daily budget (`agent_daily_usd`, limits.ts).
- */
-export const agentEnabled = (limits: Pick<Limits, "agent_daily_usd">) => limits.agent_daily_usd > 0;
 
 /**
  * One turn for the agent, as the queue carries it: the library, the thread, the comment that

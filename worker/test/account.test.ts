@@ -71,10 +71,22 @@ describe("first run (v2 spec: Onboarding)", () => {
     expect(bad.status).toBe(400);
     expect(await s.accounts.libraries(user.id)).toEqual([]);
 
-    // The welcome page: the handle, then the library with its starter note.
+    // The welcome page: the handle, then the library with its starter note, once the
+    // instance's owner allows this person to create libraries (TEMPRA-244).
     expect((await call(app, "/api/v1/account/handle", "PUT", { handle: "Newbie" })).status).toBe(
       200,
     );
+    const refused = await call(app, "/api/v1/libraries", "POST", { slug: "notes", starter: true });
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { code: string }).code).toBe("create_not_allowed");
+    const meNow = async () =>
+      (await (await app.request("/api/v1/me")).json()) as { create_libraries: boolean };
+    expect((await meNow()).create_libraries).toBe(false);
+    const allow = await call(s.app, "/api/v1/instance/people/newbie", "PUT", {
+      create_libraries: true,
+    });
+    expect(allow.status).toBe(200);
+    expect((await meNow()).create_libraries).toBe(true);
     const done = await call(app, "/api/v1/libraries", "POST", { slug: "notes", starter: true });
     expect(done.status).toBe(201);
     expect(await done.json()).toMatchObject({ owner: "newbie", slug: "notes" });
@@ -347,6 +359,11 @@ describe("deleting (v2 spec: A2)", () => {
     );
     expect(forged.status).toBe(403);
 
+    // The instance's owner cannot delete their account (TEMPRA-244); once it has no owner,
+    // as here, the account goes like any other.
+    const owner = await call(s.app, "/api/v1/account/delete", "POST", { confirm: "owner" });
+    expect(owner.status).toBe(409);
+    s.db.run("UPDATE instance SET owner = NULL");
     const done = await call(s.app, "/api/v1/account/delete", "POST", { confirm: "owner" });
     expect(done.status).toBe(204);
     expect(done.headers.get("Set-Cookie")).toContain("Max-Age=0");
@@ -465,17 +482,17 @@ describe("changing the email (v2 spec: A3)", () => {
   });
 });
 
-describe("terms and privacy (v2 spec: A3)", () => {
-  test("on the landing page; the app's old URLs redirect there, and sign-in links them", async () => {
+describe("terms and privacy (TEMPRA-244: none in an instance)", () => {
+  test("the app serves no terms or privacy, and sign-in links none", async () => {
     const s = setup();
     for (const path of ["/terms", "/privacy"]) {
       const r = await s.anon.request(path, { redirect: "manual" });
-      expect(r.status).toBe(301);
-      expect(r.headers.get("Location")).toBe(`https://tempra.dev${path}`);
+      expect(r.status).not.toBe(200);
+      expect(r.headers.get("Location") ?? "").not.toContain("tempra.dev");
     }
     const signIn = await text(s.anon.request("/sign-in"));
-    expect(signIn).toContain('<a href="https://tempra.dev/terms">');
-    expect(signIn).toContain('<a href="https://tempra.dev/privacy">');
+    expect(signIn).not.toContain("/terms");
+    expect(signIn).not.toContain("/privacy");
   });
 });
 

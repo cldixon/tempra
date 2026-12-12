@@ -24,7 +24,6 @@ import {
   AGENT_ACTOR,
   AGENT_KEY,
   type AgentJob,
-  agentEnabled,
   type ManagedDeps,
   MODEL,
   reading,
@@ -358,8 +357,6 @@ export async function runTurn(
   // Everything again from D1: access may have changed since the comment.
   const lib = await d.accounts.libraryByDoId(job.do_id);
   if (!lib || lib.id !== job.library) return { status: "skipped", why: "no such library" };
-  const owner = await d.accounts.limits(lib.ownerId);
-  if (!agentEnabled(owner)) return { status: "skipped", why: "the agent is off" };
   const asker = await d.accounts.account(job.asker);
   if (!asker) return { status: "skipped", why: "no such person" };
   const role = lib.ownerId === asker.id ? "owner" : await d.accounts.memberRole(lib.id, asker.id);
@@ -408,9 +405,11 @@ export async function runTurn(
     await say(SAY.unavailable);
     return { status: "unavailable" };
   }
-  const cap = owner.agent_daily_usd * 1_000_000;
+  // One daily cap for the whole instance (TEMPRA-244), whoever's library it answers in; the
+  // spend is still kept per library owner.
+  const cap = (await d.accounts.instance()).agentDailyUsd * 1_000_000;
   const day = usageDay(now());
-  if ((await d.budget.spent(lib.ownerId, day)) >= cap) {
+  if ((await d.budget.spent(day)) >= cap) {
     await say(SAY.outOfBudget);
     return { status: "out_of_budget" };
   }
@@ -556,7 +555,7 @@ export async function runTurn(
   try {
     for (;;) {
       if (calls >= limits.maxModelCalls || now().getTime() - started > limits.wallMs) break;
-      if ((await d.budget.spent(lib.ownerId, day)) >= cap) {
+      if ((await d.budget.spent(day)) >= cap) {
         if (!replied) await say(SAY.outOfBudget);
         return { status: "out_of_budget" };
       }
