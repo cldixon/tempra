@@ -5568,7 +5568,12 @@ async function accessSignIn(): Promise<string[]> {
         redirect: "manual",
       });
     const invited = await enter("access@localhost");
-    const cookie = invited.headers.get("Set-Cookie")?.split(";")[0] ?? "";
+    const sessionOf = (r: Response) =>
+      r.headers
+        .getSetCookie()
+        .find((c) => c.startsWith("__Host-tempra_session="))
+        ?.split(";")[0] ?? "";
+    const cookie = sessionOf(invited);
     if (invited.status !== 303 || invited.headers.get("Location") !== "/agents" || !cookie) {
       problems.push(`an invited person through the Access path: ${invited.status}`);
     } else {
@@ -5588,7 +5593,7 @@ async function accessSignIn(): Promise<string[]> {
     if (stranger.status !== 403 || !said.includes("By invitation")) {
       problems.push(`a stranger through the Access path: ${stranger.status}`);
     }
-    if (stranger.headers.get("Set-Cookie")) problems.push("a stranger was given a session");
+    if (sessionOf(stranger)) problems.push("a stranger was given a session");
   } finally {
     try {
       process.kill(-again.pid, "SIGKILL");
