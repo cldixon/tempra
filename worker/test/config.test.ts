@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import config, { deploymentFor, previewDeployment } from "../cloudflare.config";
+import {
+  defineTempra,
+  defineTempraInstance,
+  limiterNamespaces,
+  loadTempraConfig,
+  resolveDeployment,
+  type TempraSettings,
+} from "../config";
 import renderConfig from "../render/cloudflare.config";
 
 /** The metering and rate-limit bindings one deployment gets from cloudflare.config.ts. */
@@ -231,5 +242,231 @@ describe("hosts and the landing page", () => {
     const w = await worker();
     expect(w.domains).toEqual([]);
     expect(w.env.SITE).toBeUndefined();
+  });
+});
+
+// TEMPRA-243: the operator's three deployments are `defineTempra` over three sets of settings, and
+// their config is exactly what cloudflare.config.ts made before instances. test/data/cloudflare-
+// config.json is that config, recorded from the file as it was (no mode, production, staging and
+// PR 7's preview, the main Worker and render/'s).
+describe("the operator's deployments are unchanged by defineTempra", () => {
+  test("every mode's config matches the recording", async () => {
+    const saved = Object.fromEntries(
+      ["TEMPRA_PR", "TEMPRA_PREVIEW_D1_ID", "TEMPRA_PREVIEW_KV_ID"].map((k) => [k, process.env[k]]),
+    );
+    Object.assign(process.env, {
+      TEMPRA_PR: "7",
+      TEMPRA_PREVIEW_D1_ID: "d1-id",
+      TEMPRA_PREVIEW_KV_ID: "kv-id",
+    });
+    try {
+      const want = JSON.parse(
+        await Bun.file(new URL("./data/cloudflare-config.json", import.meta.url)).text(),
+      );
+      const have: Record<string, unknown> = {};
+      for (const mode of [undefined, "production", "staging", "preview"]) {
+        have[`main:${mode}`] = await config({ isPreview: false, mode } as never);
+        have[`render:${mode}`] = await renderConfig({ isPreview: false, mode } as never);
+      }
+      expect(JSON.parse(JSON.stringify(have))).toEqual(want);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) Reflect.deleteProperty(process.env, k);
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  test("a preview without its ids is refused, not bound by name", async () => {
+    const before = { d1: process.env.TEMPRA_PREVIEW_D1_ID, pr: process.env.TEMPRA_PR };
+    Reflect.deleteProperty(process.env, "TEMPRA_PREVIEW_D1_ID");
+    process.env.TEMPRA_PR = "7";
+    try {
+      expect(() => config({ isPreview: false, mode: "preview" } as never)).toThrow(
+        /ids are not set/,
+      );
+    } finally {
+      if (before.d1 !== undefined) process.env.TEMPRA_PREVIEW_D1_ID = before.d1;
+      if (before.pr === undefined) Reflect.deleteProperty(process.env, "TEMPRA_PR");
+      else process.env.TEMPRA_PR = before.pr;
+    }
+  });
+});
+
+// TEMPRA-243: an instance's settings file, its environment overrides and what it binds.
+describe("an instance from tempra.config.json", () => {
+  type Built = {
+    name: string;
+    domains: string[];
+    workersDev: boolean;
+    triggers: { type: string; name?: string }[];
+    env: Record<string, Record<string, unknown>>;
+  };
+  async function build(settings: TempraSettings): Promise<Built> {
+    return (await (
+      await defineTempra(settings)({ isPreview: false } as never)
+    ).worker) as unknown as Built;
+  }
+  function dirWith(file: object | null): string {
+    const dir = mkdtempSync(join(tmpdir(), "tempra-instance-"));
+    if (file) writeFileSync(join(dir, "tempra.config.json"), JSON.stringify(file));
+    return dir;
+  }
+
+  test("only a worker: everything named after it, on workers.dev", async () => {
+    const dir = dirWith({ worker: "acme-docs" });
+    const settings = loadTempraConfig(dir, { env: {} });
+    expect(settings).toEqual({ worker: "acme-docs" });
+    const w = await build(settings);
+    expect(w.name).toBe("acme-docs");
+    expect(w.domains).toEqual([]);
+    expect(w.workersDev).toBe(true);
+    // D1 by name alone and KV with no id: cf deploy finds or creates them.
+    expect(w.env.DB).toEqual({ type: "d1", name: "acme-docs-accounts" });
+    expect(w.env.OAUTH_KV).toEqual({ type: "kv" });
+    expect(w.env.BLOBS).toMatchObject({ name: "acme-docs-blobs" });
+    expect(w.env.SWEEP_QUEUE).toMatchObject({ name: "acme-docs-sweep" });
+    expect(w.env.AGENT_QUEUE).toMatchObject({ name: "acme-docs-agent" });
+    expect(w.env.MAIL_QUEUE).toMatchObject({ name: "acme-docs-mail" });
+    expect(w.triggers.filter((t) => t.type === "queue").map((t) => t.name)).toEqual([
+      "acme-docs-sweep",
+      "acme-docs-agent",
+      "acme-docs-mail",
+    ]);
+    expect(w.env.USAGE).toMatchObject({ name: "acme_docs_usage" });
+    expect(w.env.RENDER).toMatchObject({ worker: "acme-docs-render", exportName: "Renderer" });
+    expect(w.env.LIBRARY).toMatchObject({ worker: "acme-docs" });
+    // Nothing of the operator's: no site, portal, mail sender, aliases or origin it cannot know.
+    expect(w.env.SITE).toBeUndefined();
+    expect(w.env.EMAIL).toBeUndefined();
+    expect(w.env.ADMIN_ORIGIN).toMatchObject({ value: "" });
+    expect(w.env.APP_ORIGIN).toMatchObject({ value: "" });
+    expect(w.env.MAIL_FROM).toMatchObject({ value: "" });
+    const ns = limiterNamespaces("acme-docs");
+    expect(w.env.WRITE_LIMITER).toMatchObject({ namespace: ns.write });
+    expect(w.env.REQUEST_LIMITER).toMatchObject({ namespace: ns.request });
+    expect(w.env.SESSION_LIMITER).toMatchObject({ namespace: ns.session });
+  });
+
+  test("a domain: attached, workers.dev off, the origin from it", async () => {
+    const w = await build({ worker: "acme-docs", domain: "docs.acme.example" });
+    expect(w.domains).toEqual(["docs.acme.example"]);
+    expect(w.workersDev).toBe(false);
+    expect(w.env.APP_ORIGIN).toMatchObject({ value: "https://docs.acme.example" });
+  });
+
+  test("local dev attaches nothing and binds no RENDER", async () => {
+    const w = await build({ worker: "acme-docs", domain: "docs.acme.example", local: true });
+    expect(w.domains).toEqual([]);
+    expect(w.workersDev).toBe(false);
+    expect(w.env.RENDER).toBeUndefined();
+    expect(w.env.APP_ORIGIN).toMatchObject({ value: "http://localhost:8787" });
+  });
+
+  test("TEMPRA_* variables win over the file", () => {
+    const dir = dirWith({
+      worker: "acme-docs",
+      domain: "docs.acme.example",
+      title: "Acme",
+      signin: "email",
+      render: true,
+    });
+    const settings = loadTempraConfig(dir, {
+      env: {
+        TEMPRA_WORKER: "acme-ci",
+        TEMPRA_DOMAIN: "",
+        TEMPRA_TITLE: "Acme CI",
+        TEMPRA_SIGNIN: "access",
+        TEMPRA_RENDER: "false",
+      },
+    });
+    expect(settings).toEqual({
+      worker: "acme-ci",
+      domain: null,
+      title: "Acme CI",
+      signin: "access",
+      render: false,
+    });
+    expect(resolveDeployment(settings)).toMatchObject({
+      name: "acme-ci",
+      title: "Acme CI",
+      signin: "access",
+      renders: false,
+    });
+    expect(resolveDeployment(settings).host).toBeUndefined();
+  });
+
+  test("no file and no TEMPRA_WORKER is refused, unless defaults are allowed", () => {
+    const dir = dirWith(null);
+    expect(() => loadTempraConfig(dir, { env: {} })).toThrow(/No tempra\.config\.json/);
+    expect(loadTempraConfig(dir, { env: { TEMPRA_WORKER: "from-ci" } }).worker).toBe("from-ci");
+    expect(loadTempraConfig(dir, { env: {}, allowDefaults: true }).worker).toBe("tempra");
+    expect(() => loadTempraConfig(dir, { env: { TEMPRA_CONFIG: "elsewhere.json" } })).toThrow(
+      /doesn't exist/,
+    );
+  });
+
+  test("bad settings are refused", () => {
+    expect(() => resolveDeployment({ worker: "Not_A_Worker" })).toThrow(/Not a Worker name/);
+    expect(() => resolveDeployment({ worker: "ok", signin: "magic" as never })).toThrow(/signin/);
+    const dir = dirWith({ worker: "ok" });
+    expect(() => loadTempraConfig(dir, { env: { TEMPRA_RENDER: "maybe" } })).toThrow(
+      /TEMPRA_RENDER/,
+    );
+  });
+
+  test("the example file loads", () => {
+    const example = JSON.parse(
+      readFileSync(join(import.meta.dir, "../tempra.config.example.json"), "utf8"),
+    );
+    const dir = dirWith(example);
+    expect(resolveDeployment(loadTempraConfig(dir, { env: {} })).name).toBe(example.worker);
+  });
+
+  test("defineTempraInstance reads the file in its directory; --mode local needs none", async () => {
+    const dir = dirWith({ worker: "acme-docs", domain: "docs.acme.example" });
+    const w = (await (
+      await defineTempraInstance({ dir })({ isPreview: false } as never)
+    ).worker) as unknown as Built;
+    expect(w.name).toBe("acme-docs");
+    expect(w.domains).toEqual(["docs.acme.example"]);
+    const local = (await (
+      await defineTempraInstance({ dir: dirWith(null) })({
+        isPreview: false,
+        mode: "local",
+      } as never)
+    ).worker) as unknown as Built;
+    expect(local.name).toBe("tempra");
+    expect(local.domains).toEqual([]);
+  });
+});
+
+// TEMPRA-243: rate-limit namespaces are account-wide, so instances on one account must not share.
+describe("rate-limit namespaces from the Worker's name", () => {
+  test("deterministic, three apart from the operator's, and different per name", () => {
+    expect(limiterNamespaces("acme-docs")).toEqual(limiterNamespaces("acme-docs"));
+    const names = ["tempra", "acme-docs", "acme-docs-2", "notes", "team-wiki", "a", "b"];
+    const all = names.flatMap((n) => Object.values(limiterNamespaces(n)));
+    expect(new Set(all).size).toBe(all.length);
+    for (const id of all) {
+      expect(id).toMatch(/^[1-9][0-9]*$/);
+      const n = Number(id);
+      expect(n).toBeGreaterThanOrEqual(10_000_000);
+      expect(n).toBeLessThan(2 ** 31);
+    }
+    const ns = limiterNamespaces("notes");
+    expect([Number(ns.request) - Number(ns.write), Number(ns.session) - Number(ns.write)]).toEqual([
+      1, 2,
+    ]);
+  });
+
+  test("the operator's hand-picked namespaces stay as they were", () => {
+    expect(deploymentFor("production").limiters).toEqual({
+      write: "1001",
+      request: "1002",
+      session: "1003",
+    });
+    expect(deploymentFor("staging").limiters.write).toBe("2001");
+    expect(previewDeployment("7").limiters.write).toBe("3001");
   });
 });
