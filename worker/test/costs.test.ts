@@ -5,6 +5,7 @@ import {
   costOf,
   costReport,
   dateChunks,
+  meteringNote,
   monthWindow,
   PRICES,
   projected,
@@ -147,5 +148,14 @@ describe("cost report (TEMPRA-233)", () => {
     add.run("u2", "2026-10-15", 500_000, 2, 1);
     const spend = await agentSpendThisMonth(d1, new Date("2026-10-16T12:00:00Z"));
     expect(spend).toEqual({ usd: 1.5, projected: 3, turns: 2, accounts: 2 });
+  });
+});
+
+describe("metering off (TEMPRA-245)", () => {
+  test("no dataset, or one with no data points: nothing to read", () => {
+    expect(meteringNote(null, 0)).toContain("nothing to read");
+    expect(meteringNote("acme_usage", 0)).toContain("acme_usage has no data points");
+    expect(meteringNote("acme_usage", 0)).toContain("nothing to read");
+    expect(meteringNote("acme_usage", 12)).toBeNull();
   });
 });
