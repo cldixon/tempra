@@ -17,6 +17,13 @@ export const ACCOUNT_SETTINGS: readonly [AccountPage, string, string][] = [
   ["agents", "/agents", "Agents"],
 ];
 
+/** The instance's settings (TEMPRA-323), listed after the account's for its owner alone. */
+export const INSTANCE_SETTINGS: readonly [AccountPage, string, string] = [
+  "instance",
+  "/instance",
+  "Instance",
+];
+
 /** The person's libraries by kind: their own, then those shared with them. */
 export function byKind(list: ReachableLibrary[]) {
   return {

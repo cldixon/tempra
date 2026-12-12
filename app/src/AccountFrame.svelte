@@ -37,7 +37,7 @@
 
 {#snippet sidebar()}
   {#if settings}
-    <AccountSettingsSidebar {page} />
+    <AccountSettingsSidebar {page} owner={me?.owner ?? false} />
   {:else}
     <AccountSidebar {page} />
   {/if}
