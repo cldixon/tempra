@@ -16,7 +16,8 @@
    * The account's libraries (take 4, board 01): cards under Yours and Shared with you, each with
    * its title, what is for the person there, its description and one line of facts; New library
    * in the top bar, and on a phone a button floating at the screen's bottom right instead
-   * (TEMPRA-148); the switcher's menu lands here with ?new=1.
+   * (TEMPRA-148); the switcher's menu lands here with ?new=1. Only for a person who may create
+   * libraries (TEMPRA-244: the instance's owner, and those the owner allows).
    */
   let { create }: { create: boolean } = $props();
   useTitle(() => "Libraries");
@@ -24,7 +25,7 @@
     () => "libraries",
     () => api<{ libraries: Library[] }>("/api/v1/libraries").then((r) => r.libraries),
   );
-  let creating = $state(untrack(() => create));
+  let asked = $state(untrack(() => create));
   const invited = useLoad(
     () => "invitations",
     () => api<{ invitations: unknown[] }>("/api/v1/invitations"),
@@ -36,6 +37,8 @@
    * (filled in from the name until the person edits it). Creating opens the new library.
    */
   const me = useMe();
+  const mayCreate = $derived(me.current?.create_libraries === true);
+  const creating = $derived(asked && mayCreate);
   let title = $state("");
   let slug = $state<string | null>(null);
   const action = useAction();
@@ -44,7 +47,7 @@
     title = "";
     slug = null;
     action.setError(null);
-    creating = false;
+    asked = false;
   }
   function submit(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
     e.preventDefault();
@@ -61,7 +64,7 @@
 </script>
 
 {#snippet newLibrary(className: string)}
-  <PillButton icon="plus" label="New library" class={className} aria-haspopup="dialog" onclick={() => (creating = true)} />
+  <PillButton icon="plus" label="New library" class={className} aria-haspopup="dialog" onclick={() => (asked = true)} />
 {/snippet}
 
 {#snippet barNew()}{@render newLibrary("tool-pill primary bar-new")}{/snippet}
@@ -89,8 +92,8 @@
   </section>
 {/snippet}
 
-<PageBar actions={barNew} />
-{@render newLibrary("primary fab")}
+<PageBar actions={mayCreate ? barNew : undefined} />
+{#if mayCreate}{@render newLibrary("primary fab")}{/if}
 <h1>Libraries</h1>
 <ComposeDialog
   open={creating}

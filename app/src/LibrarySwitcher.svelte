@@ -4,16 +4,18 @@
   import { useLibraries } from "./role.svelte.ts";
   import { byKind } from "./sidebar";
   import { tileLetter } from "./ui";
+  import { useMe } from "./ui.svelte.ts";
   import { Urls } from "./urls";
 
   /**
    * The library switcher (take 4, board 07; TEMPRA-145): ⌄ beside the library's name in the bar;
    * its menu only switches: the person's libraries (Yours, then Shared with you with their role,
-   * this one ticked), then All libraries and New library. The library's settings are the
-   * sidebar's foot's.
+   * this one ticked), then All libraries and New library (for a person who may create libraries,
+   * TEMPRA-244). The library's settings are the sidebar's foot's.
    */
   let { urls, name }: { urls: Urls; name: string } = $props();
   const libs = useLibraries();
+  const me = useMe();
   const kinds = $derived(byKind(libs.data?.libraries ?? []));
   const here = (l: ReachableLibrary) => l.owner === urls.owner && l.slug === urls.slug;
 </script>
@@ -36,5 +38,5 @@
   {#each kinds.shared as l (`${l.owner}/${l.slug}`)}{@render row(l)}{/each}
   <hr />
   <a class="menu-item" href="/"><Icon name="libraries" />All libraries</a>
-  <a class="menu-item" href="/?new=1"><Icon name="plus" />New library</a>
+  {#if me.current?.create_libraries}<a class="menu-item" href="/?new=1"><Icon name="plus" />New library</a>{/if}
 </Menu>
