@@ -122,7 +122,8 @@ Every day
 The end
   destroy               Delete the instance from Cloudflare: its Worker, database, bucket, queues,
                         KV namespace and Access application. Lists them first and asks you to type
-                        the Worker's name; --dry-run only lists. Never in CI`;
+                        the Worker's name; --dry-run only lists. In CI or a script, only with
+                        --yes <the Worker's name>`;
 
 /** An error the CLI reports as one line and exit code 1. */
 export class CliError extends Error {}

@@ -112,6 +112,34 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run --cwd instance smoke
 
+  # A real instance, end to end (instance/scripts/e2e.ts): the packed create-tempra with its
+  # answers as flags sets up and deploys tempra-e2e-<random> in the Cloudflare account, the test
+  # uses it (the app, Access, a page through the API, MCP), runs setup again and destroys it; it
+  # is destroyed whatever fails. Off until the repository variable E2E is `on`. Not for forks:
+  # their runs get no secrets. One at a time, so two runs never crowd the account's limits.
+  e2e:
+    name: An instance deploys end to end
+    needs: [instance]
+    if: >-
+      vars.E2E == 'on' && (github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: instance-e2e
+      cancel-in-progress: false
+    env:
+      CF_SEND_TELEMETRY: "false"
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd instance e2e
+
   # CI/CD (tempra-dev library: delivery/ci-cd). Each stage is off until the operator turns it on
   # with a repository variable, once its prerequisites exist: PREVIEWS, STAGING_DEPLOYS and
   # PRODUCTION_DEPLOYS = on. Production follows staging in the same run, with no approval step

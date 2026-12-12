@@ -318,15 +318,17 @@ interface Doomed {
  * Deletes the instance from Cloudflare: its Worker (and with it the libraries' Durable Objects),
  * its Access application and policy, Queues, KV namespace, D1 database and R2 bucket, each found
  * by the name the instance gives it, nothing else. It first prints exactly what it will delete,
- * then asks for the Worker's name typed back; never in CI, never without a terminal. `--dry-run`
- * only prints. Safe to run again: it finds what is left.
+ * then asks for the Worker's name typed back; in CI or without a terminal only with `--yes <name>`.
+ * `--dry-run` only prints. Safe to run again: it finds what is left.
  */
 export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
-  const { rest } = takeFlags(args, []);
+  const { flags, rest } = takeFlags(args, ["yes"]);
   const dryRun = rest.includes("--dry-run");
-  if (inCi(ctx.env) && !dryRun) {
+  // `--yes <worker>` is the name typed ahead: for a script that made the instance it deletes.
+  const named = flags.yes;
+  if (inCi(ctx.env) && !dryRun && named === undefined) {
     throw new CliError(
-      "Not in CI: destroy deletes an instance for good, so it only runs on a terminal.",
+      "Not in CI: destroy deletes an instance for good, so it only runs on a terminal (or with --yes <the Worker's name>).",
     );
   }
   const d = deployment(ctx);
@@ -431,10 +433,10 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
     `\nThis deletes, for good:\n${doomed.map((x) => `  - ${x.what}`).join("\n")}\n\nIt keeps: the Zero Trust organization and its one-time PIN login, any sending domain and its DNS records, the zone, and this folder.`,
   );
   if (dryRun) return;
-  const typed = ctx.ask(`\nType the Worker's name, ${d.name}, to delete all of this:`);
+  const typed = named ?? ctx.ask(`\nType the Worker's name, ${d.name}, to delete all of this:`);
   if (typed === null) {
     throw new CliError(
-      "Nothing was deleted: destroy asks for the Worker's name, so it needs a terminal.",
+      "Nothing was deleted: destroy asks for the Worker's name, so it needs a terminal (or --yes <the Worker's name>).",
     );
   }
   if (typed.trim() !== d.name) {

@@ -1529,6 +1529,27 @@ describe("destroy", () => {
     expect(ci.out()).toContain("Not in CI");
     expect(ci.cfCalls.filter((c) => c.includes("delete"))).toEqual([]);
   });
+
+  test("--yes with the Worker's name stands in for the terminal, in CI too", async () => {
+    const wrong = await setUp(null);
+    wrong.ctx.env.CI = "true";
+    expect(await main(["destroy", "--yes", "acme"], wrong.ctx)).toBe(1);
+    expect(wrong.out()).toContain('Nothing was deleted: "acme" is not acme-docs.');
+    expect(wrong.cloud.events).toEqual([]);
+
+    const bare = await setUp(null);
+    expect(await main(["destroy", "--yes"], bare.ctx)).toBe(1);
+    expect(bare.cloud.events).toEqual([]);
+
+    const h = await setUp(null);
+    h.ctx.env.CI = "true";
+    expect(await main(["destroy", "--yes", "acme-docs"], h.ctx)).toBe(0);
+    expect(h.asked).toEqual([]);
+    expect(h.out()).toContain("acme-docs is gone from Cloudflare.");
+    h.logs.length = 0;
+    expect(await main(["destroy", "--dry-run"], h.ctx)).toBe(0);
+    expect(h.out()).toContain("Nothing of acme-docs is left in this account.");
+  });
 });
 
 describe("secrets", () => {

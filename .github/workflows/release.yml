@@ -81,6 +81,15 @@ jobs:
         if: steps.v.outputs.release == 'yes'
         run: bun run --cwd instance smoke
 
+      # A real instance from the packed packages, set up, used and destroyed (instance/scripts/
+      # e2e.ts), before anything is published. Only while the repository variable E2E is `on`.
+      - name: End to end
+        if: steps.v.outputs.release == 'yes' && vars.E2E == 'on'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bun run --cwd instance e2e
+
       # npm trusted publishing: no token. Each package on npmjs.com trusts this workflow
       # (cldixon/tempra, release.yml), and npm adds provenance.
       - name: Publish to npm
