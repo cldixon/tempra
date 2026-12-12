@@ -518,6 +518,17 @@ function d1Sql(db: D1Database): Sql {
   };
 }
 
+/**
+ * The refusal to delete the instance owner's account (TEMPRA-244): the instance keeps its owner,
+ * and goes as a whole with `bun run destroy` in its folder.
+ */
+export const ownerKept = () =>
+  new StoreError(
+    409,
+    "instance_owner",
+    "This account owns this Tempra, so it cannot be deleted. To delete the whole instance, run `bun run destroy` in its folder.",
+  );
+
 export function d1Accounts(db: D1Database): Accounts {
   const sql = d1Sql(db);
   const self: Accounts = {
@@ -1215,13 +1226,7 @@ export function d1Accounts(db: D1Database): Accounts {
     },
     async deleteUser(user) {
       // The instance keeps its owner (TEMPRA-244): the owner's account is not deleted.
-      if ((await self.instance()).owner === user.id) {
-        throw new StoreError(
-          409,
-          "instance_owner",
-          "This account owns this Tempra, so it cannot be deleted.",
-        );
-      }
+      if ((await self.instance()).owner === user.id) throw ownerKept();
       await db.batch([
         db.prepare("DELETE FROM sessions WHERE user = ?").bind(user.id),
         db.prepare("DELETE FROM sign_in_links WHERE email = ?").bind(user.email),

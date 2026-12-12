@@ -260,6 +260,32 @@ describe("without EMAIL (the harness's minimal deps)", () => {
     expect(pending.invitations).toHaveLength(1);
     expect(s.mailQueue).toEqual([]);
     expect(s.outbox).toEqual([]);
+    // The owner's Members view says so, to tell the person where to come.
+    const members = await s.app.request("/api/v1/libraries/owner/demo/members");
+    expect(await members.json()).toMatchObject({ mail: false });
+    // A member's view carries neither invitations nor the mail flag.
+    const theirs = await friend.app.request("/api/v1/libraries/owner/demo/members");
+    expect(((await theirs.json()) as object) ?? {}).not.toHaveProperty("mail");
+  });
+
+  test("the account says there is no mail, and the email cannot be changed (no 502)", async () => {
+    const s = setup({ minimal: true });
+    expect(await (await s.app.request("/api/v1/account")).json()).toMatchObject({
+      mail: false,
+      owner: true,
+    });
+    const r = await s.app.request("/api/v1/account/email", {
+      method: "POST",
+      headers: { Origin: ORIGIN, "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "new@example.org" }),
+    });
+    expect(r.status).toBe(409);
+    expect(await r.json()).toMatchObject({
+      code: "no_mail",
+      error: "This Tempra sends no email, so your email cannot be changed here.",
+    });
+    expect(s.outbox).toEqual([]);
+    expect(s.db.query("SELECT COUNT(*) AS n FROM sign_in_links").get()).toEqual({ n: 0 });
   });
 });
 

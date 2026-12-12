@@ -16,6 +16,13 @@ import { sendLink } from "./signin";
 import { StoreError } from "./store/errors";
 
 /**
+ * Whether this instance mails people: the mail queue is there only where mail can be sent (or in
+ * local dev, into the dev outbox). Notices, invitations and the email-change notice all go
+ * through it; without it they stay in the app.
+ */
+export const mailOn = (d: Pick<Deps, "outbox">): boolean => !!d.outbox;
+
+/**
  * The account as the app's pages manage it (TEMPRA-14): the account page, sessions, email and
  * handle changes, deleting the account, and connected apps. Only the signed-in person: a token,
  * even a human: one, never reaches these (a leaked token must not take over the account).
@@ -49,10 +56,11 @@ export function registerAccountApi(
     const secret = readCookie(c.req.raw, SESSION_COOKIE);
     const current = secret ? sessionId(secret) : null;
     // The session's user carries no name (TEMPRA-54); the account's row does.
-    const [sessions, usage, account] = await Promise.all([
+    const [sessions, usage, account, instance] = await Promise.all([
       d.sessions.list(user.id),
       d.accounts.usage(user.id),
       d.accounts.account(user.id),
+      d.accounts.instance(),
     ]);
     return c.json({
       email: user.email,
@@ -63,6 +71,10 @@ export function registerAccountApi(
       sessions: sessions.map((s) => ({ ...s, current: s.id === current })),
       usage,
       limits: LIMITS,
+      // Whether this instance sends mail (TEMPRA-245: mail is opt-in), so the page promises
+      // only what will arrive; and whether this is the instance's owner, whose account stays.
+      mail: mailOn(d),
+      owner: instance.owner === user.id,
     });
   });
 
@@ -105,6 +117,14 @@ export function registerAccountApi(
     }
     if (email === user.email)
       throw new StoreError(400, "same_email", "That is your email already.");
+    // The new address is confirmed by a mailed link: without mail there is no way to confirm it.
+    if (!mailOn(d)) {
+      throw new StoreError(
+        409,
+        "no_mail",
+        "This Tempra sends no email, so your email cannot be changed here.",
+      );
+    }
     const ip = c.req.header("CF-Connecting-IP") ?? null;
     const secret = await d.sessions.createLink(email, ip, { user: user.id });
     if (!secret)

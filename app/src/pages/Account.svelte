@@ -116,12 +116,17 @@
   {#if action.error}<div class="notice">{action.error}</div>{/if}
   <Status loaded={loaded.current}>
     {#snippet children(a)}
-      <form class="field-action" onsubmit={changeEmail}>
-        <Field label="Email"
-          ><input type="email" name="email" autocomplete="email" defaultValue={a.email} required /></Field
-        >
-        <Button type="submit" disabled={action.busy}>Change</Button>
-      </form>
+      {#if a.mail}
+        <form class="field-action" onsubmit={changeEmail}>
+          <Field label="Email"
+            ><input type="email" name="email" autocomplete="email" defaultValue={a.email} required /></Field
+          >
+          <Button type="submit" disabled={action.busy}>Change</Button>
+        </form>
+      {:else}
+        <!-- No mail, no link to confirm a new address with: the email is shown, not changed. -->
+        <p class="field-row"><span>Email</span><span id="account-email">{a.email}</span></p>
+      {/if}
       <form class="field-action" onsubmit={(e) => changeName(e, a.name)}>
         <Field label="Name" hint="Optional. Your avatar's initials come from it."
           ><input
@@ -150,7 +155,14 @@
         <span>Theme</span><ThemeChoice value={theme.current} onChange={theme.choose} />
       </p>
       <h2 id="email">Email</h2>
-      <EmailSwitch />
+      {#if a.mail}
+        <EmailSwitch />
+      {:else}
+        <p class="muted">
+          This Tempra sends no email, so mentions, replies and invitations show only in
+          Notifications, the bell at the top.
+        </p>
+      {/if}
       <h2>Sessions</h2>
       <div class="table-wrap">
         <table class="list">
@@ -190,15 +202,23 @@
         </form>
       </div>
       <h2>Delete account</h2>
-      <p>Deletes every library you own. Export them first.</p>
-      <form onsubmit={remove}>
-        <Field label={`Type ${a.handle} to confirm`}
-          ><input type="text" name="confirm" autocomplete="off" required /></Field
-        >
+      {#if a.owner}
+        <!-- The instance keeps its owner (409 instance_owner): it goes as a whole instead. -->
         <p>
-          <Button type="submit" disabled={action.busy}>Delete account</Button>
+          You own this Tempra, so your account stays as long as it does. To delete the whole
+          instance, run <code>bun run destroy</code> in its folder.
         </p>
-      </form>
+      {:else}
+        <p>Deletes every library you own. Export them first.</p>
+        <form onsubmit={remove}>
+          <Field label={`Type ${a.handle} to confirm`}
+            ><input type="text" name="confirm" autocomplete="off" required /></Field
+          >
+          <p>
+            <Button type="submit" disabled={action.busy}>Delete account</Button>
+          </p>
+        </form>
+      {/if}
     {/snippet}
   </Status>
 {/if}
