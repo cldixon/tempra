@@ -38,6 +38,7 @@ import { registerInboxApi } from "./inbox-api";
 import { instanceOps } from "./instance";
 import { registerInstanceParts } from "./instance-parts"; // TEMPRA-245
 import { deleteAccount, deleteLibrary } from "./lifecycle";
+import { defaultStorageMb, effectiveLimit, LIMITS, limitsView, parseLimits } from "./limits";
 import type { Outbox } from "./mail-queue";
 import type { ManagedDeps } from "./managed/agent";
 import { managedAgents, type Notifications, notifying, postComment } from "./notify";
@@ -1381,15 +1382,48 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     return { d, user };
   };
 
-  // The instance as its settings page shows it: sign-in, @tempra, and whether Activity has
-  // anything to show (Analytics Engine bound as USAGE).
+  // The deployment's storage default (LIBRARY_STORAGE_MB), under the owner's setting.
+  const storageDefault = (c: C) =>
+    defaultStorageMb((c.env as { LIBRARY_STORAGE_MB?: string }).LIBRARY_STORAGE_MB);
+
+  // The instance as its settings page shows it: sign-in, @tempra and the limits.
   app.get("/api/v1/instance", async (c) => {
     const { d } = await instanceOwner(c);
     const instance = await d.accounts.instance();
     return c.json({
       signin: signinMode(c.env),
       agent: { on: Boolean(d.managed), daily_usd: instance.agentDailyUsd },
-      activity: Boolean((c.env as { USAGE?: unknown }).USAGE),
+      limits: limitsView(instance.limits, storageDefault(c)),
+    });
+  });
+
+  // The owner's limits (tempra-dev service/limits): libraries and active tokens per person and
+  // storage per library, for everyone on the instance, the owner too. Each field given is a
+  // whole number, null for no limit, or "default"; a field left out keeps its value.
+  app.put("/api/v1/instance/limits", async (c) => {
+    const { d } = await instanceOwner(c);
+    const body = await c.req.json<unknown>().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new StoreError(400, "bad_json", "The body is a JSON object of limits.");
+    }
+    await d.accounts.setLimits(parseLimits(body as Record<string, unknown>));
+    return c.json(limitsView((await d.accounts.instance()).limits, storageDefault(c)));
+  });
+
+  // What the person uses against the instance's limits, for the account page's Limits section;
+  // a limit the owner removed is null.
+  app.get("/api/v1/account/limits", async (c) => {
+    const { d, user } = await human(c);
+    const [usage, instance] = await Promise.all([d.accounts.usage(user.id), d.accounts.instance()]);
+    const l = instance.limits;
+    return c.json({
+      owner: instance.owner === user.id,
+      usage,
+      limits: {
+        libraries: effectiveLimit(l.libraries, LIMITS.libraries),
+        tokens: effectiveLimit(l.tokens, LIMITS.tokens),
+        storage_mb: effectiveLimit(l.storageMb, storageDefault(c)),
+      },
     });
   });
 
@@ -1477,13 +1511,10 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     return c.body(null, 204);
   });
 
-  // People seen in the last day, 7 days and 30 days, with the totals; only where Activity is
-  // shown (USAGE bound), else 404.
+  // People seen in the last day, 7 days and 30 days, with the totals: from D1's sessions and
+  // agents, so there whether or not Analytics Engine is bound.
   app.get("/api/v1/instance/activity", async (c) => {
     const { d } = await instanceOwner(c);
-    if (!(c.env as { USAGE?: unknown }).USAGE) {
-      throw new StoreError(404, "no_activity", "Activity is off on this instance.");
-    }
     return c.json(await instanceOps(d, new URL(c.req.url).origin).activity());
   });
 

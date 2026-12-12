@@ -21,6 +21,7 @@ import {
   type BlobStore,
   type CallFn,
   callStore,
+  grows,
   type LibraryClient,
   makeClient,
   recordingBlobStore,
@@ -28,6 +29,7 @@ import {
 import { routedDb, withD1Session } from "../src/d1session";
 import { callerOf, Presence, type PresenceMessage, readingOf } from "../src/feed";
 import { sha256Hex } from "../src/format/hash";
+import { defaultStorageMb, readLimitSettings, StorageLimit } from "../src/limits";
 import {
   d1SentLog,
   handleMailMessage,
@@ -275,8 +277,16 @@ export function setup(
   } = {},
 ) {
   const blobs = memoryBlobs();
-  /** Storage per library; tests lower it to see the limit. */
+  /**
+   * Storage per library; tests lower it to see the limit. Unset, it is the instance's, as the
+   * Library DO reads it (limits.ts StorageLimit), read afresh on every write.
+   */
   const limits = { storageBytes: undefined as number | undefined };
+  const storageLimit = new StorageLimit(
+    async () => (await readLimitSettings(d1)).storageMb,
+    () => defaultStorageMb((env as { LIBRARY_STORAGE_MB?: string }).LIBRARY_STORAGE_MB),
+    0,
+  );
   const stores = new Map<string, LibraryStore>();
   const calls = new Map<string, CallFn>();
   /**
@@ -294,7 +304,8 @@ export function setup(
       const hub = new Presence();
       c = async (method, args, caller) => {
         const result = await callStore(store, blobs, method, args, {
-          storageLimitBytes: limits.storageBytes,
+          storageLimitBytes:
+            limits.storageBytes ?? (grows(method, args) ? await storageLimit.bytes() : undefined),
           references: (hashes) => d1BlobRefs(d1).reference(doId, hashes, new Date()),
           reading: caller ? readingOf(caller) : null,
           rows,

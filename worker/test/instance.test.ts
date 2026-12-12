@@ -28,21 +28,69 @@ const peopleOf = async (s: S) =>
   (await (await call(s.app, "/api/v1/instance/people")).json()) as PeopleAnswer;
 
 describe("the owner's instance settings, over the API", () => {
-  test("the instance: sign-in, @tempra and whether Activity is on", async () => {
+  test("the instance: sign-in, @tempra and the limits at their defaults", async () => {
     const { s } = world();
     const r = await call(s.app, "/api/v1/instance");
     expect(r.status).toBe(200);
     expect((await r.json()) as unknown).toEqual({
       signin: "email",
       agent: { on: false, daily_usd: 5 },
-      activity: false,
+      limits: {
+        libraries: { value: 10, default: 10, set: false },
+        tokens: { value: 50, default: 50, set: false },
+        storage_mb: { value: 100, default: 100, set: false },
+      },
     });
-    Object.assign(s.env, { SIGNIN: "access", USAGE: { writeDataPoint() {} } });
+    // The storage default is the deployment's LIBRARY_STORAGE_MB.
+    Object.assign(s.env, { SIGNIN: "access", LIBRARY_STORAGE_MB: "250" });
     const on = (await (await call(s.app, "/api/v1/instance")).json()) as {
       signin: string;
-      activity: boolean;
+      limits: { storage_mb: unknown };
     };
-    expect([on.signin, on.activity]).toEqual(["access", true]);
+    expect([on.signin, on.limits.storage_mb]).toEqual([
+      "access",
+      { value: 250, default: 250, set: false },
+    ]);
+  });
+
+  test("the limits: a number, null for no limit, or back to the default", async () => {
+    const { s } = world();
+    const put = (body: unknown) => call(s.app, "/api/v1/instance/limits", "PUT", body);
+    const set = await put({ libraries: 3, storage_mb: null });
+    expect(set.status).toBe(200);
+    expect((await set.json()) as unknown).toEqual({
+      libraries: { value: 3, default: 10, set: true },
+      tokens: { value: 50, default: 50, set: false },
+      storage_mb: { value: null, default: 100, set: true },
+    });
+    // Stored as the migration says: 0 is no limit; a field left out kept its value.
+    expect((await s.accounts.instance()).limits).toEqual({
+      libraries: 3,
+      tokens: null,
+      storageMb: 0,
+    });
+    const back = await put({ libraries: "default", tokens: 7 });
+    expect(((await back.json()) as { libraries: unknown }).libraries).toEqual({
+      value: 10,
+      default: 10,
+      set: false,
+    });
+    expect((await s.accounts.instance()).limits).toEqual({
+      libraries: null,
+      tokens: 7,
+      storageMb: 0,
+    });
+    for (const bad of [
+      { libraries: 0 },
+      { tokens: -1 },
+      { storage_mb: 2.5 },
+      { tokens: "9" },
+      {},
+    ]) {
+      expect((await put(bad)).status).toBe(400);
+    }
+    expect((await put({ libraries: 1_000_001 })).status).toBe(400);
+    expect((await s.accounts.instance()).limits.tokens).toBe(7);
   });
 
   test("@tempra's daily cap is set, and null goes back to the default", async () => {
@@ -123,10 +171,8 @@ describe("the owner's instance settings, over the API", () => {
     expect((await call(s.app, "/api/v1/instance/people/nobody", "DELETE")).status).toBe(404);
   });
 
-  test("activity is there only when USAGE is bound", async () => {
+  test("activity is there without USAGE: it is counted from D1", async () => {
     const { s } = world();
-    expect((await call(s.app, "/api/v1/instance/activity")).status).toBe(404);
-    Object.assign(s.env, { USAGE: { writeDataPoint() {} } });
     const r = await call(s.app, "/api/v1/instance/activity");
     expect(r.status).toBe(200);
     const a = (await r.json()) as { accounts: number; people: { day: number } };
@@ -144,6 +190,7 @@ describe("the owner's instance settings, over the API", () => {
     const routes: [string, string, unknown?][] = [
       ["/api/v1/instance", "GET"],
       ["/api/v1/instance/agent", "PUT", { daily_usd: 100 }],
+      ["/api/v1/instance/limits", "PUT", { libraries: null }],
       ["/api/v1/instance/people", "GET"],
       ["/api/v1/instance/people/owner", "PUT", { create_libraries: true }],
       ["/api/v1/instance/people/reader", "DELETE"],
@@ -165,6 +212,7 @@ describe("the owner's instance settings, over the API", () => {
     }
     expect(await s.accounts.account(reader.id)).toBeTruthy();
     expect((await s.accounts.instance()).agentDailyUsd).toBe(5);
+    expect((await s.accounts.instance()).limits.libraries).toBeNull();
     expect(await s.accounts.mayJoin("x@example.com")).toBe(false);
     const forged = await s.app.request("/api/v1/instance/invites", {
       method: "POST",

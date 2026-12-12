@@ -373,7 +373,8 @@ export function workerConfig(
       ACCESS_TEAM: bindings.text(d.access?.team ?? ""),
       ACCESS_AUD: bindings.text(d.access?.aud ?? ""),
 
-      // Storage per library, SQLite plus attachments (v2 spec: Limits).
+      // Storage per library, SQLite plus attachments: the default until the instance's owner
+      // sets one on the Instance page (tempra-dev service/limits; limits.ts StorageLimit).
       LIBRARY_STORAGE_MB: bindings.text("100"),
 
       // Per-minute limits (v2 spec: Limits): writes per account, requests per token or app. The

@@ -4,7 +4,7 @@ import { claimInstance, findOrMakeUser, humanActor, NoFreeHandle, type Sql } fro
 import { sha256Hex } from "./format/hash";
 import { normalizeDir } from "./format/paths";
 import { checkHandle, HANDLE_HOLD_DAYS } from "./handles";
-import { LIMITS, overLimit } from "./limits";
+import { effectiveLimit, LIMITS, type LimitSettings, MAX_LIMIT, overLimit } from "./limits";
 import { StoreError } from "./store/errors";
 
 /** A library, addressed as {owner}/{slug} (v2 spec: Tenancy and authorization). */
@@ -180,6 +180,11 @@ export interface Accounts {
   setMayCreateLibraries(userId: string, allowed: boolean): Promise<boolean>;
   /** @tempra's daily cap for the instance in US dollars; null returns to the default. */
   setAgentDailyUsd(usd: number | null): Promise<void>;
+  /**
+   * The owner's limits (limits.ts): each field given is set (null the default, 0 no limit, else
+   * the limit, at most MAX_LIMIT), one left out keeps its value.
+   */
+  setLimits(limits: Partial<LimitSettings>): Promise<void>;
   /** The instance's people, for its owner: each account with whether it may create libraries. */
   instancePeople(): Promise<InstancePerson[]>;
   /**
@@ -452,6 +457,8 @@ export interface InstanceSettings {
   owner: string | null;
   /** @tempra's daily cap for the whole instance, in US dollars (DEFAULT_AGENT_DAILY_USD unset). */
   agentDailyUsd: number;
+  /** The owner's limits as stored: null the default, 0 no limit (limits.ts). */
+  limits: LimitSettings;
 }
 
 /** A person on the instance, as its owner manages them. */
@@ -542,11 +549,25 @@ export function d1Accounts(db: D1Database): Accounts {
     },
     async instance() {
       const row = await db
-        .prepare("SELECT owner, agent_daily_usd FROM instance WHERE id = 1")
-        .first<{ owner: string | null; agent_daily_usd: number | null }>();
+        .prepare(
+          `SELECT owner, agent_daily_usd, library_limit, token_limit, storage_limit_mb
+           FROM instance WHERE id = 1`,
+        )
+        .first<{
+          owner: string | null;
+          agent_daily_usd: number | null;
+          library_limit: number | null;
+          token_limit: number | null;
+          storage_limit_mb: number | null;
+        }>();
       return {
         owner: row?.owner ?? null,
         agentDailyUsd: row?.agent_daily_usd ?? DEFAULT_AGENT_DAILY_USD,
+        limits: {
+          libraries: row?.library_limit ?? null,
+          tokens: row?.token_limit ?? null,
+          storageMb: row?.storage_limit_mb ?? null,
+        },
       };
     },
     async claim(raw) {
@@ -581,6 +602,38 @@ export function d1Accounts(db: D1Database): Accounts {
            ON CONFLICT (id) DO UPDATE SET agent_daily_usd = ?1`,
         )
         .bind(usd)
+        .run();
+    },
+    async setLimits(limits) {
+      const columns = {
+        libraries: "library_limit",
+        tokens: "token_limit",
+        storageMb: "storage_limit_mb",
+      } as const;
+      const given = (Object.keys(columns) as (keyof LimitSettings)[]).filter(
+        (k) => limits[k] !== undefined,
+      );
+      for (const k of given) {
+        const v = limits[k];
+        if (
+          v !== null &&
+          !(Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MAX_LIMIT)
+        ) {
+          throw new StoreError(
+            400,
+            "bad_limit",
+            `A limit is a whole number from 1 to ${MAX_LIMIT}, or none.`,
+          );
+        }
+      }
+      if (given.length === 0) return;
+      const cols = given.map((k) => columns[k]);
+      await db
+        .prepare(
+          `INSERT INTO instance (id, ${cols.join(", ")}) VALUES (1, ${cols.map((_, i) => `?${i + 1}`).join(", ")})
+           ON CONFLICT (id) DO UPDATE SET ${cols.map((c, i) => `${c} = ?${i + 1}`).join(", ")}`,
+        )
+        .bind(...given.map((k) => limits[k] ?? null))
         .run();
     },
     async instancePeople() {
@@ -975,7 +1028,9 @@ export function d1Accounts(db: D1Database): Accounts {
           "You cannot create libraries on this Tempra. Ask its owner to allow it.",
         );
       }
-      const max = LIMITS.libraries;
+      const instance = await self.instance();
+      // The owner's limit, the same for everyone; no limit is the largest count SQLite holds.
+      const max = effectiveLimit(instance.limits.libraries, LIMITS.libraries);
       const id = `lib_${crypto.randomUUID()}`;
       const now = new Date().toISOString();
       // The count is checked in the same statement, so two creates cannot both slip under it.
@@ -985,7 +1040,7 @@ export function d1Accounts(db: D1Database): Accounts {
            SELECT ?1, ?2, ?3, 'private', ?4, ?1, ?6, ?7
            WHERE (SELECT COUNT(*) FROM libraries WHERE owner = ?3) < ?5`,
         )
-        .bind(id, slug, owner.id, now, max, title, description);
+        .bind(id, slug, owner.id, now, max ?? Number.MAX_SAFE_INTEGER, title, description);
       const [r] = await db.batch([
         insert,
         // A new library has no attachments, so its blob references are complete from the start:
@@ -1016,7 +1071,7 @@ export function d1Accounts(db: D1Database): Accounts {
         if (exists) {
           throw new StoreError(409, "slug_taken", `You already have a library named ${slug}.`);
         }
-        throw overLimit("libraries", max, "library_limit");
+        throw overLimit("libraries", max ?? 0, "library_limit", instance.owner === owner.id);
       }
       return { id, slug, do_id: id, owner: owner.handle, title, description };
     },
@@ -1087,7 +1142,8 @@ export function d1Accounts(db: D1Database): Accounts {
       if (!owner) throw new StoreError(404, "no_library", "No such library.");
       // A token counts against the account that minted it (a member's, on a shared library).
       const account = t.createdBy ?? owner.owner;
-      const max = LIMITS.tokens;
+      const instance = await self.instance();
+      const max = effectiveLimit(instance.limits.tokens, LIMITS.tokens);
       const r = await db
         .prepare(
           `INSERT INTO tokens (id, hash, library, actor, scope, prefix, expires, mcp_tiers, created_by)
@@ -1108,10 +1164,12 @@ export function d1Accounts(db: D1Database): Accounts {
           t.createdBy,
           new Date().toISOString(),
           account,
-          max,
+          max ?? Number.MAX_SAFE_INTEGER,
         )
         .run();
-      if (!r.meta.changes) throw overLimit("active tokens", max);
+      if (!r.meta.changes) {
+        throw overLimit("active tokens", max ?? 0, "limit_reached", instance.owner === account);
+      }
       return { id, secret };
     },
     async usage(userId) {
