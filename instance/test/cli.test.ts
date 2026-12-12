@@ -1,17 +1,19 @@
+import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveDeployment } from "../../worker/config.ts";
-import type { Api } from "../../worker/scripts/access-app.ts";
 import {
-  ACCESS_EMAILS_SQL,
-  accessEmails,
   type Ctx,
+  deployPermissions,
   inCi,
   instanceUrl,
   main,
   newSetupCode,
+  takeFlags,
+  tokenUrl,
+  zoneCandidates,
 } from "../cli/commands.ts";
 import { LOCAL_D1_ID } from "../config.ts";
 
@@ -21,85 +23,246 @@ afterEach(() => {
 });
 
 const CODE = /\b[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}\b/;
+const MIGRATIONS = join(import.meta.dir, "../../worker/migrations");
 
-/** An account as Access and D1 hold it, behind Cloudflare's API; nothing real is called. */
-function fakeApi(emails: (string | null)[] = ["owner@example.com"]) {
-  const state = {
-    policies: [] as Record<string, unknown>[],
-    apps: [] as Record<string, unknown>[],
-  };
-  const writes: [string, string, unknown][] = [];
-  const api: Api = async (method, path, body) => {
-    // A D1 query is a POST that reads; everything else not a GET is a change.
-    if (method !== "GET" && !path.startsWith("/d1/")) writes.push([method, path, body]);
-    const b = body as Record<string, unknown>;
-    if (path === "/access/organizations") return { auth_domain: "acme.cloudflareaccess.com" };
-    if (path === "/workers/subdomain") return { subdomain: "acme" };
-    if (path === "/access/identity_providers") return [{ id: "otp", type: "onetimepin" }];
-    if (path.startsWith("/d1/database?name=")) {
-      return [{ uuid: "d1-uuid", name: decodeURIComponent(path.split("=")[1] ?? "") }];
-    }
-    if (path === "/d1/database/d1-uuid/query") {
-      expect(b.sql).toBe(ACCESS_EMAILS_SQL);
-      return [{ results: emails.map((email) => ({ email })), success: true }];
-    }
-    if (path.startsWith("/access/policies")) {
-      if (method === "GET") return state.policies;
-      const made = { id: method === "POST" ? "pol-1" : path.split("/").at(-1), ...b };
-      state.policies = [made];
-      return made;
-    }
-    if (path.startsWith("/access/apps")) {
-      if (method === "GET") return state.apps;
-      const made = { id: "app-1", aud: "aud123", ...b };
-      state.apps = [made];
-      return made;
-    }
-    throw new Error(`unexpected ${method} ${path}`);
-  };
-  return { api, state, writes };
+/** A D1 database as the instance's migrations make it, in memory. */
+function migratedDb(): Database {
+  const db = new Database(":memory:");
+  for (const file of readdirSync(MIGRATIONS)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()) {
+    const statements = readFileSync(join(MIGRATIONS, file), "utf8")
+      .replace(/--.*$/gm, "")
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    db.transaction(() => {
+      for (const s of statements) db.run(s);
+    })();
+  }
+  return db;
 }
 
-interface Options {
+interface Account {
+  /** `cf auth whoami`; null: not signed in. */
+  whoami?: Record<string, unknown> | null;
+  zones?: { name: string; status?: string }[];
+  /** R2's answer to listing buckets: an Error when R2 is off. */
+  r2?: Error | null;
+  /** The Zero Trust team domain; null: no organization. An Error: refused. */
+  team?: string | null | Error;
+  idps?: Record<string, unknown>[];
+  policies?: Record<string, unknown>[];
+  apps?: Record<string, unknown>[];
+  /** A D1 database for the instance that already exists, migrated. */
+  existingDb?: boolean;
+  secrets?: string[];
+  queues?: string[];
+  /** Fail creating an Access application (not for want of permission) this many times. */
+  appCreateFailures?: number;
+}
+
+/**
+ * One Cloudflare account behind cf: what `cf <args>` answers, and every change made, in order.
+ * D1 queries run on a real SQLite database with the instance's migrations. Nothing real is called.
+ */
+function fakeCloudflare(a: Account = {}) {
+  const state = {
+    db: null as Database | null,
+    dbId: null as string | null,
+    migrated: false,
+    buckets: [] as string[],
+    queues: [...(a.queues ?? [])],
+    team: a.team === undefined ? "acme.cloudflareaccess.com" : a.team,
+    idps: [...(a.idps ?? [{ id: "otp", type: "onetimepin" }])],
+    policies: [...(a.policies ?? [])],
+    apps: [...(a.apps ?? [])],
+    secrets: [...(a.secrets ?? [])],
+    appCreateFailures: a.appCreateFailures ?? 0,
+  };
+  if (a.existingDb) {
+    state.db = migratedDb();
+    state.dbId = "old-d1";
+    state.migrated = true;
+  }
+  /** What changed, as "verb thing", in order (with `deploy` entries pushed by the harness). */
+  const events: string[] = [];
+  const bodies: Record<string, unknown>[] = [];
+  let n = 0;
+  const body = (args: string[]) => {
+    const i = args.indexOf("--body");
+    const b = i === -1 ? {} : (JSON.parse(args[i + 1] ?? "{}") as Record<string, unknown>);
+    bodies.push(b);
+    return b;
+  };
+  const whoami =
+    a.whoami === null
+      ? { authenticated: false }
+      : {
+          authenticated: true,
+          email: "Owner@Example.com",
+          accounts: [{ id: "acc1", name: "Acme" }],
+          ...a.whoami,
+        };
+
+  async function cf(args: string[]): Promise<string> {
+    const j = args.join(" ");
+    const on = (prefix: string) => j === prefix || j.startsWith(`${prefix} `);
+    if (on("auth whoami")) return JSON.stringify(whoami);
+    if (on("zones list")) {
+      const name = args[args.indexOf("--name") + 1];
+      return JSON.stringify((a.zones ?? []).filter((z) => z.name === name));
+    }
+    if (on("r2 buckets list")) {
+      if (a.r2) throw a.r2;
+      return JSON.stringify({ buckets: state.buckets.map((name) => ({ name })) });
+    }
+    if (on("r2 buckets create")) {
+      state.buckets.push(args[4] ?? "");
+      events.push(`create bucket ${args[4]}`);
+      return "{}";
+    }
+    if (on("d1 list")) {
+      return JSON.stringify(state.dbId ? [{ uuid: state.dbId, name: args[3] }] : []);
+    }
+    if (on("d1 create")) {
+      state.db = new Database(":memory:");
+      state.dbId = "new-d1";
+      events.push(`create d1 ${args[3]}`);
+      return "{}";
+    }
+    if (on("d1 migrations apply")) {
+      if (args[3] === LOCAL_D1_ID) return "[]";
+      if (!state.migrated) {
+        state.db = migratedDb();
+        state.migrated = true;
+        events.push("migrate");
+      }
+      return "[]";
+    }
+    if (on("d1 query")) {
+      if (args[2] !== state.dbId || !state.db)
+        throw new Error("cf d1 query exited 1: [7404] no such database");
+      const { sql, params } = body(args) as { sql: string; params: SQLQueryBindings[] };
+      const q = state.db.query(sql);
+      if (/^\s*select/i.test(sql)) {
+        return JSON.stringify([{ results: q.all(...params), success: true, meta: { changes: 0 } }]);
+      }
+      const r = q.run(...params);
+      if (r.changes) events.push(`write ${sql.trim().split(/\s+/).slice(0, 3).join(" ")}`);
+      return JSON.stringify([{ results: [], success: true, meta: { changes: r.changes } }]);
+    }
+    if (on("queues list"))
+      return JSON.stringify(state.queues.map((queue_name) => ({ queue_name })));
+    if (on("queues create")) {
+      state.queues.push(args.at(-1) ?? "");
+      events.push(`create queue ${args.at(-1)}`);
+      return "{}";
+    }
+    if (on("workers secrets list")) {
+      if (!events.some((e) => e.startsWith("deploy")) && !a.secrets) {
+        throw new Error("cf workers secrets list exited 1: Worker not found");
+      }
+      return JSON.stringify(state.secrets.map((name) => ({ name })));
+    }
+    if (on("workers secrets update")) {
+      state.secrets.push(args[3] ?? "");
+      events.push(`secret ${args[3]}`);
+      return "{}";
+    }
+    if (on("zero-trust organization get")) {
+      if (state.team instanceof Error) throw state.team;
+      if (!state.team) throw new Error("cf zero-trust organization get exited 1: [9999] not found");
+      return JSON.stringify({ auth_domain: state.team, name: "Acme" });
+    }
+    if (on("zero-trust organization create")) {
+      const b = body(args);
+      state.team = String(b.auth_domain);
+      events.push(`create organization ${state.team}`);
+      return JSON.stringify({ auth_domain: state.team, name: b.name });
+    }
+    if (on("zero-trust identity-providers list")) return JSON.stringify(state.idps);
+    if (on("zero-trust identity-providers create")) {
+      const made = { id: `idp-${++n}`, ...body(args) };
+      state.idps.push(made);
+      events.push("create idp");
+      return JSON.stringify(made);
+    }
+    if (on("zero-trust access policies list")) return JSON.stringify(state.policies);
+    if (on("zero-trust access policies create")) {
+      const made = { id: `pol-${++n}`, ...body(args) };
+      state.policies.push(made);
+      events.push("create policy");
+      return JSON.stringify(made);
+    }
+    if (on("zero-trust access policies update")) {
+      const id = args[4];
+      const made = { id, ...body(args) };
+      state.policies = state.policies.map((p) => (p.id === id ? made : p));
+      events.push("update policy");
+      return JSON.stringify(made);
+    }
+    if (on("zero-trust access applications list")) return JSON.stringify(state.apps);
+    if (on("zero-trust access applications create")) {
+      const b = body(args);
+      if (state.appCreateFailures > 0) {
+        state.appCreateFailures--;
+        throw new Error(
+          "cf zero-trust access applications create exited 1: [12130] domain does not belong to zone",
+        );
+      }
+      const made = { id: `app-${++n}`, aud: "aud123", ...b };
+      state.apps.push(made);
+      events.push(`create app ${b.domain}`);
+      return JSON.stringify(made);
+    }
+    if (on("zero-trust access applications update")) {
+      const id = args[4];
+      const made = { id, aud: "aud123", ...body(args) };
+      state.apps = state.apps.map((x) => (x.id === id ? made : x));
+      events.push("update app");
+      return JSON.stringify(made);
+    }
+    throw new Error(`unexpected cf ${j}`);
+  }
+  return { cf, state, events, bodies };
+}
+
+interface Options extends Account {
   config?: Record<string, unknown> | null;
   env?: Record<string, string>;
-  /** cf answers by the start of its arguments. */
-  answers?: Record<string, string | Error>;
   deployOutput?: string;
   deployCode?: number;
-  emails?: (string | null)[];
+  /** Answers to questions, in order; null: no terminal. */
+  answers?: (string | null)[] | null;
+  /** The workers.dev subdomain as Ctx.subdomain reads it. */
+  subdomain?: string | null | undefined;
+  /** What gh and git answer. */
+  gh?: { installed?: boolean; signedIn?: boolean; remote?: string | null; fail?: boolean };
 }
 
-/** A folder and a Ctx whose cf, terminal and API are stand-ins that record what was asked. */
+/** A folder and a Ctx whose cf, terminal and machine are stand-ins that record what was asked. */
 function harness(o: Options = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tempra-cli-"));
   dirs.push(dir);
   if (o.config !== null) {
     writeFileSync(
       join(dir, "tempra.config.json"),
-      JSON.stringify(o.config ?? { worker: "acme-docs", domain: null, signin: "access" }),
+      JSON.stringify(
+        o.config ?? { worker: "acme-docs", domain: "docs.acme.dev", signin: "access" },
+      ),
     );
   }
+  const cloud = fakeCloudflare({ zones: [{ name: "acme.dev", status: "active" }], ...o });
   const cfCalls: string[][] = [];
   const runs: string[][] = [];
+  const execs: { cmd: string[]; input?: string }[] = [];
   const logs: string[] = [];
+  const asked: { q: string; secret: boolean }[] = [];
+  const opened: string[] = [];
   const files = new Map<string, string>();
-  const api = fakeApi(o.emails);
-  const answers: Record<string, string | Error> = {
-    "auth whoami": JSON.stringify({ authenticated: true }),
-    "d1 list": "[]",
-    "d1 create": "{}",
-    "d1 migrations apply": "[]",
-    "d1 raw": JSON.stringify([{ results: { columns: ["owner"], rows: [] } }]),
-    "r2 buckets list": JSON.stringify({ buckets: [] }),
-    "r2 buckets create": "{}",
-    "queues list": "[]",
-    "queues create": "{}",
-    "workers secrets list": new Error("cf workers secrets list exited 1: Worker not found"),
-    "workers secrets update": "{}",
-    ...o.answers,
-  };
-  let d1Made = false;
+  const answers = o.answers === undefined ? null : o.answers;
+  const gh = { installed: true, signedIn: true, remote: "git@github.com:acme/docs.git", ...o.gh };
   const ctx: Ctx = {
     dir,
     pkgDir: "/pkg",
@@ -107,38 +270,70 @@ function harness(o: Options = {}) {
     log: (line) => logs.push(line),
     async cf(args) {
       cfCalls.push(args);
-      const joined = args.join(" ");
-      // After `d1 create`, the list finds the new database.
-      if (joined.startsWith("d1 create")) d1Made = true;
-      if (joined.startsWith("d1 list") && d1Made) {
-        return JSON.stringify([{ uuid: "new-d1", name: args[3] }]);
-      }
-      const key = Object.keys(answers)
-        .sort((a, b) => b.length - a.length)
-        .find((k) => joined.startsWith(k));
-      if (key === undefined) throw new Error(`unexpected cf ${joined}`);
-      const answer = answers[key];
-      if (answer instanceof Error) throw answer;
-      return answer ?? "";
+      return cloud.cf(args);
     },
     async run(cmd) {
       runs.push(cmd);
+      if (cmd.includes("deploy") && !cmd.includes("--dry-run") && (o.deployCode ?? 0) === 0) {
+        // What the Worker was deployed with: the settings as they are now.
+        const saved = JSON.parse(readFileSync(join(dir, "tempra.config.json"), "utf-8"));
+        cloud.events.push(`deploy${saved.access ? ` with access ${saved.access.aud}` : ""}`);
+      }
       return {
         code: o.deployCode ?? 0,
         output: o.deployOutput ?? "Uploaded acme-docs\nhttps://acme-docs.acme.workers.dev\n",
       };
     },
-    ask: () => null,
-    api: async () => api.api,
+    async exec(cmd, opts = {}) {
+      execs.push({ cmd, ...(opts.input !== undefined && { input: opts.input }) });
+      const j = cmd.join(" ");
+      if (cmd[0] === "gh" && !gh.installed) return { code: 127, output: "" };
+      if (j === "gh --version") return { code: 0, output: "gh version 2" };
+      if (j === "gh auth status") return { code: gh.signedIn ? 0 : 1, output: "" };
+      if (j.startsWith("gh secret set")) {
+        return gh.fail
+          ? { code: 1, output: `HTTP 403 setting ${opts.input}` }
+          : { code: 0, output: "" };
+      }
+      if (j === "git remote get-url origin") {
+        return gh.remote ? { code: 0, output: `${gh.remote}\n` } : { code: 2, output: "" };
+      }
+      throw new Error(`unexpected exec ${j}`);
+    },
+    ask(q, opts = {}) {
+      asked.push({ q, secret: !!opts.secret });
+      if (answers === null) return null;
+      return answers.shift() ?? "";
+    },
+    async subdomain() {
+      return o.subdomain;
+    },
+    async open(url) {
+      opened.push(url);
+    },
     writeFile: (path, text) => files.set(path, text),
     exists: (path) => files.has(path),
   };
   const out = () => logs.join("\n");
-  return { ctx, dir, cfCalls, runs, logs, out, files, api };
+  const saved = () => JSON.parse(readFileSync(join(dir, "tempra.config.json"), "utf-8"));
+  const owner = () => {
+    const db = cloud.state.db;
+    if (!db) return null;
+    return db
+      .query(
+        "SELECT u.email, u.handle, u.actor FROM instance i JOIN users u ON u.id = i.owner WHERE i.id = 1",
+      )
+      .get() as { email: string; handle: string; actor: string } | null;
+  };
+  return { ctx, dir, cfCalls, runs, execs, logs, asked, opened, out, files, cloud, saved, owner };
 }
 
 const calls = (h: { cfCalls: string[][] }, start: string) =>
   h.cfCalls.filter((c) => c.join(" ").startsWith(start));
+
+/** cf calls that change something in the account. */
+const changes = (h: { cloud: { events: string[] } }) =>
+  h.cloud.events.filter((e) => !e.startsWith("deploy"));
 
 describe("arguments", () => {
   test("no command, help and --help print the usage", async () => {
@@ -148,6 +343,15 @@ describe("arguments", () => {
       expect(h.out()).toContain("Usage: tempra <command>");
       expect(h.cfCalls).toEqual([]);
     }
+  });
+
+  test("the usage names setup's three answers as flags, ci, and no access sync", async () => {
+    const h = harness();
+    await main(["help"], h.ctx);
+    for (const word of ["--worker", "--domain", "--email", "TEMPRA_OWNER_EMAIL", "  ci "]) {
+      expect(h.out()).toContain(word);
+    }
+    expect(h.out()).not.toContain("access sync");
   });
 
   test("an unknown command is refused with the usage", async () => {
@@ -189,6 +393,22 @@ describe("arguments", () => {
     expect(inCi({ CI: "" })).toBe(false);
     expect(inCi({})).toBe(false);
   });
+
+  test("flags are taken out by name, with or without =, and the rest kept in order", () => {
+    expect(
+      takeFlags(
+        ["--email", "a@b.c", "--message", "v1", "--domain=", "--worker=x", "--keep-vars"],
+        ["worker", "domain", "email"],
+      ),
+    ).toEqual({
+      flags: { email: "a@b.c", domain: "", worker: "x" },
+      rest: ["--message", "v1", "--keep-vars"],
+    });
+    expect(takeFlags(["--domain", "--email", "a@b.c"], ["domain", "email"]).flags).toEqual({
+      domain: "",
+      email: "a@b.c",
+    });
+  });
 });
 
 describe("deploy", () => {
@@ -205,20 +425,14 @@ describe("deploy", () => {
     ]);
     expect(h.runs).toEqual([["bunx", "cf", "deploy", "--message", "v1"]]);
     // The migrations come before the deploy: a new Worker must find its tables.
-    expect(h.cfCalls.findIndex((c) => c[2] === "apply")).toBeGreaterThan(-1);
+    expect(h.cloud.events.indexOf("migrate")).toBeLessThan(h.cloud.events.indexOf("deploy"));
   });
 
   test("an existing database is reused, not made again", async () => {
     const h = harness({
       config: { worker: "acme-docs", signin: "email" },
-      answers: {
-        "d1 list": JSON.stringify([{ uuid: "old-d1", name: "acme-docs-accounts" }]),
-        "queues list": JSON.stringify([
-          { queue_name: "acme-docs-sweep" },
-          { queue_name: "acme-docs-agent" },
-          { queue_name: "acme-docs-mail" },
-        ]),
-      },
+      existingDb: true,
+      queues: ["acme-docs-sweep", "acme-docs-agent", "acme-docs-mail"],
     });
     expect(await main(["deploy"], h.ctx)).toBe(0);
     expect(calls(h, "d1 create")).toEqual([]);
@@ -233,74 +447,439 @@ describe("deploy", () => {
     expect(h.runs).toEqual([["bunx", "cf", "deploy", "--dry-run"]]);
   });
 
-  test("a failed cf deploy fails the command and syncs nothing", async () => {
-    const h = harness({
-      config: {
-        worker: "acme-docs",
-        signin: "access",
-        access: { team: "acme", aud: "aud123" },
-      },
-      deployCode: 2,
-      deployOutput: "boom",
-    });
+  test("a failed cf deploy fails the command", async () => {
+    const h = harness({ deployCode: 2, deployOutput: "boom" });
     expect(await main(["deploy"], h.ctx)).toBe(2);
-    expect(h.api.writes).toEqual([]);
   });
 
-  test("never sets or prints a setup code", async () => {
+  test("never calls Access, and never sets or prints a setup code", async () => {
     for (const env of [{}, { CI: "true" }] as Record<string, string>[]) {
-      const h = harness({ env });
+      const h = harness({
+        env,
+        config: {
+          worker: "acme-docs",
+          domain: "docs.acme.dev",
+          signin: "access",
+          access: { team: "acme.cloudflareaccess.com", aud: "aud123" },
+        },
+      });
       expect(await main(["deploy"], h.ctx)).toBe(0);
+      expect(calls(h, "zero-trust")).toEqual([]);
       expect(calls(h, "workers secrets update")).toEqual([]);
       expect(h.out()).not.toMatch(CODE);
       expect(h.out()).not.toContain("Setup code");
     }
   });
 
-  test("with Access sign-in set up, syncs the policy to the owner and invited people", async () => {
-    const h = harness({
-      config: { worker: "acme-docs", signin: "access", access: { team: "acme", aud: "aud123" } },
-      emails: ["Owner@Example.com", "guest@example.com", "owner@example.com"],
-    });
-    expect(await main(["deploy"], h.ctx)).toBe(0);
-    const policy = h.api.writes.find(([m, p]) => m === "POST" && p === "/access/policies");
-    expect((policy?.[2] as { include: unknown[] } | undefined)?.include).toEqual([
-      { email: { email: "guest@example.com" } },
-      { email: { email: "owner@example.com" } },
-    ]);
-    const app = h.api.writes.find(([m, p]) => m === "POST" && p === "/access/apps");
-    expect((app?.[2] as { domain: string } | undefined)?.domain).toBe(
-      "acme-docs.acme.workers.dev/sign-in/access",
-    );
-  });
-
-  test("Access not set up yet: deploy says what to run, and succeeds", async () => {
+  test("Access not set up yet: deploy says to run setup, and succeeds", async () => {
     const h = harness();
     expect(await main(["deploy"], h.ctx)).toBe(0);
-    expect(h.out()).toContain("bun run access setup");
-    expect(h.api.writes).toEqual([]);
-  });
-
-  test("a failed sync is a warning, not a failed deploy", async () => {
-    const h = harness({
-      config: { worker: "acme-docs", signin: "access", access: { team: "acme", aud: "aud123" } },
-      env: { CI: "true" },
-      emails: [],
-    });
-    expect(await main(["deploy"], h.ctx)).toBe(0);
-    expect(h.out()).toContain("::warning::The Access policy was not synced");
+    expect(h.out()).toContain("bun run setup");
   });
 });
 
-describe("setup", () => {
-  test("makes the resources, deploys, then sets a setup code and prints it once with /claim", async () => {
+describe("setup: check first", () => {
+  test("signed out of Cloudflare: one gap, and nothing is touched", async () => {
+    const h = harness({ whoami: null });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("Nothing was changed");
+    expect(h.out()).toContain("bunx cf auth login");
+    expect(changes(h)).toEqual([]);
+    expect(h.runs).toEqual([]);
+  });
+
+  test("a login reaching several accounts lists them, with the line to pick one", async () => {
+    const h = harness({
+      whoami: {
+        accounts: [
+          { id: "acc1", name: "Acme" },
+          { id: "acc2", name: "Side project" },
+        ],
+      },
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("reaches 2 accounts");
+    expect(h.out()).toContain("export CLOUDFLARE_ACCOUNT_ID=acc1   # Acme");
+    expect(h.out()).toContain("export CLOUDFLARE_ACCOUNT_ID=acc2   # Side project");
+    expect(h.runs).toEqual([]);
+
+    const picked = harness({
+      env: { CLOUDFLARE_ACCOUNT_ID: "acc2" },
+      whoami: {
+        accounts: [
+          { id: "acc1", name: "Acme" },
+          { id: "acc2", name: "Side project" },
+        ],
+      },
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], picked.ctx)).toBe(0);
+    expect(picked.out()).toContain('account "Side project"');
+    expect(calls(picked, "zones list")[0]).toContain("acc2");
+  });
+
+  test("every gap is reported at once, each with its fix, before anything is made", async () => {
+    const h = harness({
+      zones: [],
+      r2: new Error(
+        "cf r2 buckets list exited 1:\n[10042] Please enable R2 through the Cloudflare Dashboard.",
+      ),
+      team: new Error("cf zero-trust organization get exited 1: [10000] Authentication error"),
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    const out = h.out();
+    expect(out).toContain("Fix these first");
+    expect(out).toContain("docs.acme.dev is not on a zone in this account");
+    expect(out).toContain("https://dash.cloudflare.com/?to=/:account/add-site");
+    expect(out).toContain('--domain ""');
+    expect(out).toContain("R2 is not enabled");
+    expect(out).toContain("https://dash.cloudflare.com/?to=/:account/r2/overview");
+    expect(out).toContain("Zero Trust organization");
+    expect(changes(h)).toEqual([]);
+    expect(h.runs).toEqual([]);
+    expect(h.asked).toEqual([]);
+  });
+
+  test("a zone not yet active is a gap", async () => {
+    const h = harness({ zones: [{ name: "acme.dev", status: "pending" }] });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("acme.dev is pending");
+  });
+
+  test("an account known to have no workers.dev subdomain is a gap", async () => {
+    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: null });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("no workers.dev subdomain");
+    expect(h.runs).toEqual([]);
+  });
+
+  test("the plan lists what is about to be made, before it is made", async () => {
+    const h = harness({ team: null });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    const out = h.out();
+    const plan = out.slice(out.indexOf("About to:"), out.indexOf("D1 migrations"));
+    for (const line of [
+      "create D1 acme-docs-accounts",
+      "create R2 bucket acme-docs-blobs",
+      "create Queues acme-docs-sweep, acme-docs-agent",
+      "create a Zero Trust organization (free), team acme-docs.cloudflareaccess.com",
+      "Access application for docs.acme.dev/sign-in/access",
+      "make owner@example.com the owner",
+      "deploy the Worker acme-docs on docs.acme.dev",
+    ]) {
+      expect(plan).toContain(line);
+    }
+  });
+
+  test("zones are looked up from the most specific name", () => {
+    expect(zoneCandidates("docs.acme.co.uk")).toEqual(["docs.acme.co.uk", "acme.co.uk", "co.uk"]);
+    expect(zoneCandidates("acme.dev")).toEqual(["acme.dev"]);
+  });
+});
+
+describe("setup: one command, one deploy, then sign in", () => {
+  test("with a domain: the owner written, Access made, one deploy that carries it", async () => {
+    const h = harness();
+    expect(await main(["setup", "--email", "Owner@Example.com"], h.ctx)).toBe(0);
+    expect(h.cloud.events).toEqual([
+      "create d1 acme-docs-accounts",
+      "migrate",
+      "create bucket acme-docs-blobs",
+      "create queue acme-docs-sweep",
+      "create queue acme-docs-agent",
+      "write INSERT OR IGNORE",
+      "write INSERT INTO instance",
+      "create policy",
+      "create app docs.acme.dev/sign-in/access",
+      "deploy with access aud123",
+    ]);
+    expect(h.owner()).toEqual({
+      email: "owner@example.com",
+      handle: "owner",
+      actor: "human:owner",
+    });
+    expect(h.saved()).toMatchObject({
+      signin: "access",
+      access: { team: "acme.cloudflareaccess.com", aud: "aud123" },
+    });
+    // No setup code on this path, and the last line says where to sign in.
+    expect(calls(h, "workers secrets")).toEqual([]);
+    expect(h.out()).not.toMatch(CODE);
+    expect(h.logs.at(-1)).toBe("\nOpen https://docs.acme.dev and sign in as owner@example.com.");
+  });
+
+  test("the Access policy admits anyone with a PIN; the Worker decides who is invited", async () => {
+    const h = harness();
+    await main(["setup", "--email", "owner@example.com"], h.ctx);
+    expect(h.cloud.state.policies[0]).toMatchObject({
+      name: "acme-docs: sign-in",
+      decision: "allow",
+      include: [{ login_method: { id: "otp" } }],
+    });
+  });
+
+  test("the owner's email is asked once, the Cloudflare login's as the default", async () => {
+    const h = harness({ answers: [""] });
+    expect(await main(["setup"], h.ctx)).toBe(0);
+    expect(h.asked.map((a) => a.q)).toEqual([
+      "Your email, to own the instance and sign in with [owner@example.com]:",
+    ]);
+    expect(h.owner()?.email).toBe("owner@example.com");
+
+    const typed = harness({ answers: ["not an email", "Ann@Example.com"] });
+    expect(await main(["setup"], typed.ctx)).toBe(0);
+    expect(typed.owner()?.email).toBe("ann@example.com");
+  });
+
+  test("TEMPRA_OWNER_EMAIL answers it, in CI too; a bad --email is refused", async () => {
+    const h = harness({ env: { CI: "true", TEMPRA_OWNER_EMAIL: "ann@example.com" } });
+    expect(await main(["setup"], h.ctx)).toBe(0);
+    expect(h.owner()?.email).toBe("ann@example.com");
+    expect(h.asked).toEqual([]);
+
+    const bad = harness();
+    expect(await main(["setup", "--email", "nope"], bad.ctx)).toBe(1);
+    expect(bad.out()).toContain("Not an email address");
+    expect(bad.runs).toEqual([]);
+  });
+
+  test("an existing account for the email is made the owner, not a second one", async () => {
+    const h = harness({ existingDb: true });
+    const db = h.cloud.state.db as Database;
+    db.run("INSERT INTO users (id, email, actor, handle, created) VALUES (?, ?, ?, ?, ?)", [
+      "user_ann",
+      "ann@example.com",
+      "human:annie",
+      "annie",
+      new Date().toISOString(),
+    ]);
+    expect(await main(["setup", "--email", "ann@example.com"], h.ctx)).toBe(0);
+    expect(h.owner()).toEqual({ email: "ann@example.com", handle: "annie", actor: "human:annie" });
+    expect((db.query("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n).toBe(1);
+  });
+
+  test("a taken handle gets the next free one, as the Worker's sign-up does", async () => {
+    const h = harness({ existingDb: true });
+    (h.cloud.state.db as Database).run(
+      "INSERT INTO users (id, email, actor, handle, created) VALUES (?, ?, ?, ?, ?)",
+      ["user_o", "owner@other.example", "human:owner", "owner", new Date().toISOString()],
+    );
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(h.owner()).toMatchObject({ email: "owner@example.com", handle: "owner-2" });
+  });
+
+  test("run again on a claimed instance: no question, no owner change, nothing to correct", async () => {
+    const h = harness();
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    const before = h.cloud.events.length;
+    const again = { ...h.ctx, ask: h.ctx.ask };
+    h.logs.length = 0;
+    expect(await main(["setup", "--email", "eve@example.com"], again)).toBe(0);
+    expect(h.out()).toContain("already has an owner; --email changes nothing");
+    expect(h.owner()?.email).toBe("owner@example.com");
+    expect(h.asked).toEqual([]);
+    // Only a deploy: Access was as it should be, and nothing else was made.
+    expect(h.cloud.events.slice(before)).toEqual(["deploy with access aud123"]);
+    expect(h.out()).toContain("Access is as it should be");
+  });
+
+  test("an application whose policy lists emails is converged to the PIN policy, once", async () => {
+    const listed = {
+      id: "pol-old",
+      name: "acme-docs: sign-in",
+      decision: "allow",
+      include: [{ email: { email: "owner@example.com" } }, { email: { email: "bob@example.com" } }],
+      exclude: [],
+      require: [],
+    };
+    const app = {
+      id: "app-old",
+      aud: "aud123",
+      name: "acme-docs",
+      domain: "docs.acme.dev/sign-in/access",
+      destinations: [{ type: "public", uri: "docs.acme.dev/sign-in/access" }],
+      type: "self_hosted",
+      session_duration: "5m",
+      allowed_idps: ["otp"],
+      auto_redirect_to_identity: true,
+      app_launcher_visible: false,
+      policies: [{ id: "pol-old", precedence: 1 }],
+    };
+    const h = harness({
+      existingDb: true,
+      policies: [listed],
+      apps: [app],
+      config: {
+        worker: "acme-docs",
+        domain: "docs.acme.dev",
+        signin: "access",
+        access: { team: "acme.cloudflareaccess.com", aud: "aud123" },
+      },
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(changes(h).filter((e) => /policy|app|organization|idp/.test(e))).toEqual([
+      "update policy",
+    ]);
+    expect(h.cloud.state.policies).toEqual([
+      expect.objectContaining({ id: "pol-old", include: [{ login_method: { id: "otp" } }] }),
+    ]);
+    expect(h.cloud.state.apps).toHaveLength(1);
+    const before = h.cloud.events.length;
+    expect(await main(["setup"], h.ctx)).toBe(0);
+    expect(changes({ cloud: { events: h.cloud.events.slice(before) } })).toEqual([]);
+  });
+
+  test("access setup converges it the same way, and access sync is no longer needed", async () => {
+    const listed = {
+      id: "pol-old",
+      name: "acme-docs: sign-in",
+      decision: "allow",
+      include: [{ email: { email: "owner@example.com" } }],
+    };
+    const h = harness({ policies: [listed] });
+    expect(await main(["access", "setup"], h.ctx)).toBe(0);
+    expect(h.cloud.state.policies[0]).toMatchObject({ include: [{ login_method: { id: "otp" } }] });
+    expect(h.saved().access).toEqual({ team: "acme.cloudflareaccess.com", aud: "aud123" });
+    expect(h.out()).toContain("bun run deploy");
+
+    const sync = harness();
+    expect(await main(["access", "sync"], sync.ctx)).toBe(0);
+    expect(sync.out()).toContain("Nothing to sync");
+    expect(sync.cfCalls).toEqual([]);
+  });
+
+  test("no Zero Trust organization: one is made before the application", async () => {
+    const h = harness({ team: null });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(h.cloud.events).toContain("create organization acme-docs.cloudflareaccess.com");
+    expect(
+      h.cloud.events.indexOf("create organization acme-docs.cloudflareaccess.com"),
+    ).toBeLessThan(h.cloud.events.indexOf("create app docs.acme.dev/sign-in/access"));
+    expect(h.saved().access.team).toBe("acme-docs.cloudflareaccess.com");
+    expect(h.cloud.bodies).toContainEqual({
+      name: "Tempra",
+      auth_domain: "acme-docs.cloudflareaccess.com",
+    });
+  });
+
+  test("workers.dev with a known subdomain: Access first, one deploy", async () => {
+    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: "acme" });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(
+      h.cloud.events.filter((e) => e.startsWith("create app") || e.startsWith("deploy")),
+    ).toEqual([
+      "create app acme-docs.acme.workers.dev/sign-in/access",
+      "deploy with access aud123",
+    ]);
+    expect(h.logs.at(-1)).toContain("Open https://acme-docs.acme.workers.dev and sign in");
+  });
+
+  test("workers.dev, subdomain unknown: deploy, make the application, deploy again by itself", async () => {
+    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: undefined });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(
+      h.cloud.events.filter((e) => e.startsWith("create app") || e.startsWith("deploy")),
+    ).toEqual([
+      "deploy",
+      "create app acme-docs.acme.workers.dev/sign-in/access",
+      "deploy with access aud123",
+    ]);
+    expect(h.runs).toHaveLength(2);
+    expect(h.logs.at(-1)).toBe(
+      "\nOpen https://acme-docs.acme.workers.dev and sign in as owner@example.com.",
+    );
+  });
+
+  test("an application refused before the Worker exists: deploy, make it, deploy again", async () => {
+    const h = harness({ appCreateFailures: 1 });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(h.out()).toContain("could not be made before the Worker exists");
+    expect(
+      h.cloud.events.filter((e) => e.startsWith("create app") || e.startsWith("deploy")),
+    ).toEqual(["deploy", "create app docs.acme.dev/sign-in/access", "deploy with access aud123"]);
+  });
+
+  test("Access refused for want of permission stops setup with the way to fix it", async () => {
+    const h = harness({ team: null });
+    // The organization cannot be created with this login.
+    const cf = h.ctx.cf;
+    h.ctx.cf = async (args, opts) => {
+      if (args.join(" ").startsWith("zero-trust organization create")) {
+        throw new Error("cf zero-trust organization create exited 1: [10000] Authentication error");
+      }
+      return cf(args, opts);
+    };
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("bunx cf auth login --force");
+    expect(h.runs).toEqual([]);
+  });
+
+  test("with flags and no settings file, nothing is asked and the domain is kept", async () => {
+    const h = harness({ config: null, answers: [] });
+    expect(
+      await main(
+        ["setup", "--worker", "team-docs", "--domain", "Docs.Acme.dev", "--email", "a@b.co"],
+        h.ctx,
+      ),
+    ).toBe(0);
+    expect(h.asked).toEqual([]);
+    expect(h.saved()).toMatchObject({
+      worker: "team-docs",
+      domain: "docs.acme.dev",
+      signin: "access",
+    });
+    expect(h.runs[0]).toEqual(["bunx", "cf", "deploy"]);
+
+    const workersDev = harness({ config: null, answers: [], subdomain: "acme" });
+    expect(
+      await main(
+        ["setup", "--worker", "x-docs", "--domain", "", "--email", "a@b.co"],
+        workersDev.ctx,
+      ),
+    ).toBe(0);
+    expect(workersDev.saved().domain).toBeNull();
+  });
+
+  test("bad flags are refused before anything runs", async () => {
+    for (const argv of [
+      ["setup", "--worker", "Bad Name"],
+      ["setup", "--domain", "https://docs.acme.dev"],
+    ]) {
+      const h = harness({ config: null });
+      expect(await main(argv, h.ctx)).toBe(1);
+      expect(h.cfCalls).toEqual([]);
+    }
+  });
+
+  test("with no settings file and no terminal, the defaults are written", async () => {
+    const h = harness({ config: null, subdomain: "acme" });
+    expect(await main(["setup", "--email", "a@b.co"], h.ctx)).toBe(0);
+    expect(h.saved()).toMatchObject({
+      worker: "tempra",
+      domain: null,
+      title: "Tempra",
+      signin: "access",
+      render: false,
+    });
+  });
+
+  test("in CI with no settings file and no --worker, it refuses rather than guess", async () => {
+    const h = harness({ config: null, env: { CI: "1" } });
+    expect(await main(["setup"], h.ctx)).toBe(1);
+    expect(h.runs).toEqual([]);
+  });
+
+  test("other arguments pass through to cf deploy", async () => {
+    const h = harness();
+    expect(await main(["setup", "--email", "a@b.co", "--keep-vars"], h.ctx)).toBe(0);
+    expect(h.runs).toEqual([["bunx", "cf", "deploy", "--keep-vars"]]);
+  });
+});
+
+describe("setup: the setup code is the fallback", () => {
+  test("no terminal and no email: no owner, a setup code printed once with /claim", async () => {
     const h = harness();
     expect(await main(["setup"], h.ctx)).toBe(0);
-    expect(calls(h, "d1 create")).toHaveLength(1);
-    expect(calls(h, "r2 buckets create")).toEqual([
-      ["r2", "buckets", "create", "--name", "acme-docs-blobs"],
-    ]);
-    expect(h.runs).toEqual([["bunx", "cf", "deploy"]]);
+    expect(h.owner()).toBeNull();
     const set = calls(h, "workers secrets update");
     expect(set).toHaveLength(1);
     expect(set[0]?.slice(0, 6)).toEqual([
@@ -314,75 +893,39 @@ describe("setup", () => {
     const code = set[0]?.at(-1) ?? "";
     expect(code).toMatch(CODE);
     expect(h.out().split(code)).toHaveLength(2); // printed exactly once
-    expect(h.out()).toContain("https://acme-docs.acme.workers.dev/claim");
-    expect(h.out()).toContain("bun run access setup");
+    expect(h.out()).toContain("https://docs.acme.dev/claim");
+    // Access is set up all the same: the claim's page is not behind it.
+    expect(h.saved().access).toBeDefined();
   });
 
-  test("in CI, sets no setup code and prints none", async () => {
+  test("in CI with no email, sets no setup code and prints none", async () => {
     const h = harness({ env: { CI: "true" } });
     expect(await main(["setup"], h.ctx)).toBe(0);
-    expect(h.runs).toHaveLength(1);
     expect(calls(h, "workers secrets update")).toEqual([]);
     expect(h.out()).not.toMatch(CODE);
     expect(h.out()).toContain("CI logs may be public");
+    expect(h.out()).toContain("--email");
   });
 
   test("run again, it makes no new code when the Worker has one", async () => {
-    const h = harness({
-      answers: { "workers secrets list": JSON.stringify([{ name: "SETUP_CODE" }]) },
-    });
+    const h = harness({ secrets: ["SETUP_CODE"] });
     expect(await main(["setup"], h.ctx)).toBe(0);
     expect(calls(h, "workers secrets update")).toEqual([]);
     expect(h.out()).not.toMatch(CODE);
-    expect(h.out()).toContain("bun run secrets setup-code");
+    expect(h.out()).toContain("bun run setup --email");
   });
 
-  test("once claimed, it says so and makes no code", async () => {
-    const h = harness({
-      answers: {
-        "d1 list": JSON.stringify([{ uuid: "old-d1", name: "acme-docs-accounts" }]),
-        "d1 raw": JSON.stringify([{ results: { columns: ["owner"], rows: [["u1"]] } }]),
-      },
-    });
+  test("once claimed, no code and no question", async () => {
+    const h = harness({ existingDb: true });
+    const db = h.cloud.state.db as Database;
+    db.run(
+      "INSERT INTO users (id, email, actor, handle, created) VALUES ('u1', 'o@x.y', 'human:o', 'o', '2026-01-01')",
+    );
+    db.run("INSERT INTO instance (id, owner, claimed) VALUES (1, 'u1', '2026-01-01')");
     expect(await main(["setup"], h.ctx)).toBe(0);
     expect(calls(h, "workers secrets update")).toEqual([]);
-    expect(h.out()).toContain("already has an owner");
-  });
-
-  test("signed out of Cloudflare, it stops before touching anything", async () => {
-    const h = harness({ answers: { "auth whoami": JSON.stringify({ authenticated: false }) } });
-    expect(await main(["setup"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("bunx cf auth login");
-    expect(h.runs).toEqual([]);
-    expect(calls(h, "d1")).toEqual([]);
-  });
-
-  test("with a custom domain, the claim URL is on it", async () => {
-    const h = harness({
-      config: { worker: "acme-docs", domain: "docs.acme.dev", signin: "email" },
-    });
-    expect(await main(["setup"], h.ctx)).toBe(0);
-    expect(h.out()).toContain("https://docs.acme.dev/claim");
-    expect(h.out()).not.toContain("access setup");
-  });
-
-  test("with no settings file and no terminal, the defaults are written", async () => {
-    const h = harness({ config: null });
-    expect(await main(["setup"], h.ctx)).toBe(0);
-    const written = JSON.parse(readFileSync(join(h.dir, "tempra.config.json"), "utf-8"));
-    expect(written).toEqual({
-      worker: "tempra",
-      domain: null,
-      title: "Tempra",
-      signin: "access",
-      render: false,
-    });
-  });
-
-  test("in CI with no settings file, it refuses rather than guess", async () => {
-    const h = harness({ config: null, env: { CI: "1" } });
-    expect(await main(["setup"], h.ctx)).toBe(1);
-    expect(h.runs).toEqual([]);
+    expect(h.asked).toEqual([]);
+    expect(h.logs.at(-1)).toBe("\nOpen https://docs.acme.dev and sign in.");
   });
 });
 
@@ -404,14 +947,12 @@ describe("secrets", () => {
     ]);
     expect(h.out()).not.toContain("sk-secret-value");
 
-    const failing = harness({
-      env: { ANTHROPIC_API_KEY: "sk-secret-value" },
-      answers: {
-        "workers secrets update": new Error(
-          "cf workers secrets update ANTHROPIC_API_KEY --text sk-secret-value exited 1",
-        ),
-      },
-    });
+    const failing = harness({ env: { ANTHROPIC_API_KEY: "sk-secret-value" } });
+    failing.ctx.cf = async () => {
+      throw new Error(
+        "cf workers secrets update ANTHROPIC_API_KEY --text sk-secret-value exited 1",
+      );
+    };
     expect(await main(["secrets", "set", "ANTHROPIC_API_KEY"], failing.ctx)).toBe(1);
     expect(failing.out()).toContain("Could not set ANTHROPIC_API_KEY");
     expect(failing.out()).not.toContain("sk-secret-value");
@@ -431,9 +972,7 @@ describe("secrets", () => {
   });
 
   test("list names the Worker's secrets", async () => {
-    const h = harness({
-      answers: { "workers secrets list": JSON.stringify([{ name: "SETUP_CODE" }]) },
-    });
+    const h = harness({ secrets: ["SETUP_CODE"] });
     expect(await main(["secrets"], h.ctx)).toBe(0);
     expect(h.out()).toBe("SETUP_CODE");
   });
@@ -446,78 +985,120 @@ describe("secrets", () => {
   });
 
   test("setup-code sets and prints a new code before the claim, and refuses after", async () => {
-    const h = harness({
-      answers: { "d1 list": JSON.stringify([{ uuid: "d", name: "acme-docs-accounts" }]) },
-    });
+    const h = harness({ existingDb: true });
     expect(await main(["secrets", "setup-code"], h.ctx)).toBe(0);
     expect(h.out()).toMatch(CODE);
     expect(calls(h, "workers secrets update")).toHaveLength(1);
 
-    const owned = harness({
-      answers: {
-        "d1 list": JSON.stringify([{ uuid: "d", name: "acme-docs-accounts" }]),
-        "d1 raw": JSON.stringify([{ results: { columns: ["owner"], rows: [["u1"]] } }]),
-      },
-    });
+    const owned = harness({ existingDb: true });
+    const db = owned.cloud.state.db as Database;
+    db.run(
+      "INSERT INTO users (id, email, actor, handle, created) VALUES ('u1', 'o@x.y', 'human:o', 'o', '2026-01-01')",
+    );
+    db.run("INSERT INTO instance (id, owner, claimed) VALUES (1, 'u1', '2026-01-01')");
     expect(await main(["secrets", "setup-code"], owned.ctx)).toBe(1);
     expect(calls(owned, "workers secrets update")).toEqual([]);
   });
 });
 
-describe("access", () => {
-  test("the email list is every account and invitation, cleaned, sorted and without repeats", async () => {
-    const { api } = fakeApi([" B@Example.com", "a@example.com", null, "b@example.com", ""]);
-    expect(await accessEmails(api, "acme-docs-accounts")).toEqual([
-      "a@example.com",
-      "b@example.com",
-    ]);
-  });
-
-  test("the query is the Worker's own rule: accounts not suspended, and the invite list", () => {
-    expect(ACCESS_EMAILS_SQL).toContain("FROM users");
-    expect(ACCESS_EMAILS_SQL).toContain("suspended IS NULL");
-    expect(ACCESS_EMAILS_SQL).toContain("FROM invites");
-  });
-
-  test("setup makes the application and saves its team and audience tag", async () => {
-    const h = harness({
-      config: { worker: "acme-docs", domain: "docs.acme.dev", signin: "email" },
-    });
-    expect(await main(["access", "setup"], h.ctx)).toBe(0);
-    const saved = JSON.parse(readFileSync(join(h.dir, "tempra.config.json"), "utf-8"));
-    expect(saved).toMatchObject({
-      worker: "acme-docs",
-      domain: "docs.acme.dev",
-      signin: "access",
-      access: { team: "acme.cloudflareaccess.com", aud: "aud123" },
-    });
-    expect(h.out()).toContain("bun run deploy");
-    // Again: nothing to change, nothing written.
-    const writes = h.api.writes.length;
-    expect(await main(["access", "setup"], h.ctx)).toBe(0);
-    expect(h.api.writes.length).toBe(writes);
-  });
-
+describe("access setup", () => {
   test("--dry-run writes nothing, to Cloudflare or the settings", async () => {
     const h = harness();
     const before = readFileSync(join(h.dir, "tempra.config.json"), "utf-8");
     expect(await main(["access", "setup", "--dry-run"], h.ctx)).toBe(0);
-    expect(h.api.writes).toEqual([]);
+    expect(changes(h)).toEqual([]);
     expect(readFileSync(join(h.dir, "tempra.config.json"), "utf-8")).toBe(before);
     expect(h.out()).toContain("Would:");
   });
 
-  test("before the claim there is nobody to let in, and nothing is made", async () => {
-    const h = harness({ emails: [] });
-    expect(await main(["access", "setup"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("claim the instance");
-    expect(h.api.writes).toEqual([]);
+  test("on workers.dev it finds the host from the application already made, or takes --host", async () => {
+    const app = { id: "a1", aud: "audold", domain: "acme-docs.acme.workers.dev/sign-in/access" };
+    const h = harness({
+      apps: [app],
+      config: {
+        worker: "acme-docs",
+        signin: "access",
+        access: { team: "acme.cloudflareaccess.com", aud: "audold" },
+      },
+    });
+    const code = await main(["access", "setup"], h.ctx);
+    expect(h.out()).toContain("acme-docs.acme.workers.dev/sign-in/access");
+    expect(code).toBe(0);
+
+    const unknown = harness({ config: { worker: "acme-docs", signin: "access" } });
+    expect(await main(["access", "setup"], unknown.ctx)).toBe(1);
+    expect(unknown.out()).toContain("--host");
+    expect(
+      await main(["access", "setup", "--host", "acme-docs.acme.workers.dev"], unknown.ctx),
+    ).toBe(0);
+    expect(unknown.cloud.events).toContain("create app acme-docs.acme.workers.dev/sign-in/access");
+  });
+});
+
+describe("ci", () => {
+  test("the token page asks for what deploy needs and nothing for Access", () => {
+    const url = new URL(tokenUrl("Tempra deploy (acme-docs)", false));
+    expect(`${url.origin}${url.pathname}`).toBe("https://dash.cloudflare.com/profile/api-tokens");
+    expect(url.searchParams.get("accountId")).toBe("*");
+    expect(url.searchParams.get("zoneId")).toBe("all");
+    expect(url.searchParams.get("name")).toBe("Tempra deploy (acme-docs)");
+    const keys = JSON.parse(url.searchParams.get("permissionGroupKeys") ?? "[]") as {
+      key: string;
+      type: string;
+    }[];
+    expect(keys).toEqual([
+      { key: "workers_scripts", type: "edit" },
+      { key: "workers_kv_storage", type: "edit" },
+      { key: "workers_r2", type: "edit" },
+      { key: "d1", type: "edit" },
+      { key: "queues", type: "edit" },
+      { key: "account_settings", type: "read" },
+      { key: "user_details", type: "read" },
+      { key: "memberships", type: "read" },
+    ]);
+    expect(keys.some((k) => k.key.startsWith("access"))).toBe(false);
+    expect(deployPermissions(true).map((p) => p.key)).toContain("workers_routes");
+    expect(deployPermissions(false).map((p) => p.key)).not.toContain("workers_routes");
   });
 
-  test("sync needs setup first", async () => {
-    const h = harness();
-    expect(await main(["access", "sync"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("access setup");
+  test("reads the token hidden, stores it and the account with gh, and never shows it", async () => {
+    const h = harness({ answers: ["  cf-token-secret  "] });
+    expect(await main(["ci"], h.ctx)).toBe(0);
+    expect(h.asked).toEqual([{ q: "Paste the token (hidden):", secret: true }]);
+    expect(h.opened).toHaveLength(1);
+    expect(h.opened[0]).toContain("workers_routes"); // a domain: Workers Routes on the zone
+    expect(h.execs.filter((e) => e.cmd[1] === "secret")).toEqual([
+      { cmd: ["gh", "secret", "set", "CLOUDFLARE_API_TOKEN"], input: "cf-token-secret" },
+      { cmd: ["gh", "secret", "set", "CLOUDFLARE_ACCOUNT_ID"], input: "acc1" },
+    ]);
+    expect(h.out()).not.toContain("cf-token-secret");
+    expect(h.out()).toContain("Stored CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in acme/docs");
+    // The token never goes on a command line.
+    expect(h.execs.flatMap((e) => e.cmd).join(" ")).not.toContain("cf-token-secret");
+  });
+
+  test("without gh or a GitHub remote it says how, and still never shows the token", async () => {
+    for (const gh of [{ installed: false }, { remote: null }, { signedIn: false }]) {
+      const h = harness({ answers: ["cf-token-secret"], gh });
+      expect(await main(["ci"], h.ctx)).toBe(0);
+      expect(h.execs.filter((e) => e.cmd[1] === "secret")).toEqual([]);
+      expect(h.out()).toContain("CLOUDFLARE_API_TOKEN: the token you just made");
+      expect(h.out()).toContain("CLOUDFLARE_ACCOUNT_ID: acc1");
+      expect(h.out()).not.toContain("cf-token-secret");
+    }
+  });
+
+  test("a gh failure is reported without the token", async () => {
+    const h = harness({ answers: ["cf-token-secret"], gh: { fail: true } });
+    expect(await main(["ci"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("gh could not set CLOUDFLARE_API_TOKEN");
+    expect(h.out()).not.toContain("cf-token-secret");
+  });
+
+  test("no token, no terminal: it says where to put one", async () => {
+    const h = harness({ answers: null });
+    expect(await main(["ci"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("No token given");
   });
 });
 
