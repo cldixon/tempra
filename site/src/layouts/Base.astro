@@ -1,14 +1,15 @@
 ---
 /**
- * Every page: a skip link, the large lockup and the one way into the app (Sign in), the page, and
- * the footer's links (TEMPRA-286, the site's frame: `.public.site`). Flat like the app
+ * Every page: a skip link, the large lockup and the one control (Get started, the docs), the page,
+ * and the footer's links (TEMPRA-286, the site's frame: `.public.site`). Flat like the app
  * (TEMPRA-126), all of it from the shared design package's public pages (`public.css`); the site
- * adds no styles of its own. The landing page fills the window (`landing`).
+ * adds no styles of its own. The landing page fills the window (`landing`). Tempra is self-hosted,
+ * so nothing here signs anyone in: an instance is on its owner's host.
  */
 import "@tempra/design/tempra.css";
 import favicon from "@tempra/design/favicon.svg?url";
 import { markSvg } from "@tempra/design/mark";
-import { APP, SITE_NAME } from "../site";
+import { REPO, SITE_NAME } from "../site";
 
 interface Props {
   title: string;
@@ -17,7 +18,7 @@ interface Props {
   noindex?: boolean;
   /** The landing page: one window, its doc in place of the plain column. */
   landing?: boolean;
-  /** A document with its contents beside it (Terms, Privacy): a wider column. */
+  /** A document with its contents beside it (the docs): a wider column. */
   doc?: boolean;
 }
 
@@ -51,7 +52,7 @@ const url = new URL(Astro.url.pathname.replace(/(index)?\.html$/, ""), Astro.sit
     <header class="public-head">
       <a class="wordmark mark-lockup" href="/"><Fragment set:html={markSvg({ small: true })} />Tempra</a>
       <nav class="public-nav" aria-label="Main">
-        <a class="button primary" href={`${APP}/sign-in`}>Sign in</a>
+        <a class="button primary" href="/docs">Get started</a>
       </nav>
     </header>
     <main id="main" class="public-main">
@@ -60,8 +61,9 @@ const url = new URL(Astro.url.pathname.replace(/(index)?\.html$/, ""), Astro.sit
     <footer class="public-foot">
       <nav aria-label="Footer">
         <ul role="list">
-          <li><a href="/terms">Terms</a></li>
-          <li><a href="/privacy">Privacy</a></li>
+          <li><a href="/docs">Docs</a></li>
+          <li><a href={REPO}>GitHub</a></li>
+          <li>MIT licence</li>
         </ul>
       </nav>
     </footer>

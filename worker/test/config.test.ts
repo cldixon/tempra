@@ -124,21 +124,6 @@ describe("each deployment has its own agent queue", () => {
   });
 });
 
-// TEMPRA-284, TEMPRA-286: while production is invite-only, the landing page's one way in is the
-// Sign in pill in its header, which signs people in or puts them on the list.
-describe("the landing page's calls to action", () => {
-  test("invite in production: Sign in, never Join now, Request access, Sign up or Get started", async () => {
-    const site = new URL("../../site/src/", import.meta.url);
-    const file = (p: string) => Bun.file(new URL(p, site));
-    if (!(await file("pages/index.astro").exists())) return; // worker/ built on its own
-    expect(await file("layouts/Base.astro").text()).toContain("/sign-in`}>Sign in</a>");
-    for (const page of ["pages/index.astro", "layouts/Base.astro"]) {
-      const text = await file(page).text();
-      expect(text).not.toMatch(/Join now|Sign up|Get started|Request access|request-access/);
-    }
-  });
-});
-
 // TEMPRA-165: each deployment has its own diagram render Worker, bound as RENDER, on its own bucket.
 describe("each deployment has its own render Worker", () => {
   type Binding = { type?: string; worker?: string; exportName?: string; name?: string };

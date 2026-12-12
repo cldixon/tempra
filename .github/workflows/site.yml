@@ -1,0 +1,44 @@
+name: Site
+
+# tempra.dev, the landing page and the docs (site/; tempra-dev library: develop/landing-site). Its
+# own pipeline, apart from the app's (ci.yml) and the packages' (release.yml): Astro check, the
+# Worker's tests and a static build, only when the site or the design package it draws from
+# changes. Deploys and previews are not here: Cloudflare Workers Builds runs them from site/
+# (main deploys tempra-site; every other branch gets a Preview URL).
+on:
+  pull_request:
+    paths:
+      - "site/**"
+      - "design/**"
+      - ".github/workflows/site.yml"
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "design/**"
+      - ".github/workflows/site.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    name: site/ builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun test
+      - run: bun run build

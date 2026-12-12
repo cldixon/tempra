@@ -58,7 +58,7 @@ editor/          @tempra/editor: the stored document tree, its text, anchors, li
 instance/        @tempra/instance, the npm package an owner deploys: scripts/pack.ts packs the Worker bundle, the
                  app's assets, the migrations, config.ts (defineTempra) and cli/ (the tempra CLI)
 create-tempra/   bun create tempra: writes an owner's instance folder; packed by instance/scripts/pack.ts
-site/            The landing page (Astro), its own project
+site/            tempra.dev: the landing page and the docs (Astro), its own project
 skills/tempra/SKILL.md  The agent skill for working in a library over MCP
 fixtures/        Google's four sample OKF bundles, vendored unchanged; do not edit
 ```
@@ -86,4 +86,4 @@ fixtures/        Google's four sample OKF bundles, vendored unchanged; do not ed
 - Local dev uses `DEV_SIGNIN=1` from `worker/.dev.vars`: sign-in links show on the page for localhost, and mail goes to `/_dev/mail`.
 
 ## CI
-`.github/workflows/ci.yml` runs on PRs and pushes to `main`: `bun run check`, `bun run gate`, and a standalone build of `worker/` with `design/`, `editor/` and `app/`. All three must pass before merging. Deploy jobs (previews, staging, production) each run only while their repository variable is `on`; `develop/environments.md` has the pipeline.
+`.github/workflows/ci.yml` runs on PRs and pushes to `main`: `bun run check`, `bun run gate`, and a standalone build of `worker/` with `design/`, `editor/` and `app/`. All three must pass before merging. The site has its own workflow, `.github/workflows/site.yml` (check, test and build of `site/`, only when `site/` or `design/` changes); Workers Builds deploys it. Deploy jobs (previews, staging, production) each run only while their repository variable is `on`; `develop/environments.md` has the pipeline.
