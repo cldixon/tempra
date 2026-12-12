@@ -5588,7 +5588,9 @@ async function accessSignIn(): Promise<string[]> {
     if (stranger.status !== 403 || !said.includes("By invitation")) {
       problems.push(`a stranger through the Access path: ${stranger.status}`);
     }
-    if (stranger.headers.get("Set-Cookie")) problems.push("a stranger was given a session");
+    // The D1 bookmark cookie may come with any post; a session cookie must not.
+    if (stranger.headers.getSetCookie().some((c) => c.startsWith("__Host-tempra_session=")))
+      problems.push("a stranger was given a session");
   } finally {
     try {
       process.kill(-again.pid, "SIGKILL");
@@ -6189,6 +6191,131 @@ async function freshAccountConnects(): Promise<string[]> {
 }
 
 /**
+ * The instance's settings (TEMPRA-323): the owner opens them from the avatar's menu, invites an
+ * email, sees the invited person among the people once they signed in, lets them create
+ * libraries and removes them; the page passes axe. A member is not offered the page, and the
+ * page and its API refuse them.
+ */
+async function instanceSettings(): Promise<string[]> {
+  const b = await openBrowser();
+  if (typeof b === "string") return [b];
+  const { page, step, problems, context } = b;
+  const guest = "guest@localhost";
+  // The optional parts' route (TEMPRA-245) may not be there: the page then leaves the list out.
+  b.expect404("/api/v1/instance/parts");
+  try {
+    await b.signInAs("dev@localhost", "/agents");
+    await page.getByRole("heading", { level: 1, name: "Agents" }).waitFor({ timeout: 15_000 });
+    await step("the owner opens Instance from the avatar's menu", async () => {
+      await page.getByRole("button", { name: "Account menu" }).click();
+      await page.locator(".menu-list").getByRole("link", { name: "Instance", exact: true }).click();
+      await page.waitForURL(`${base}/instance`, { timeout: 15_000 });
+      await page.getByRole("heading", { level: 2, name: "People" }).waitFor({ timeout: 15_000 });
+      await page.getByRole("heading", { level: 2, name: "Instance" }).waitFor();
+      await page.getByText("Sign-in: Email links").waitFor();
+      // The sidebar of the settings names it too.
+      await page.locator(".ws-sidebar").getByRole("link", { name: "Instance" }).waitFor();
+    });
+    await step("the owner invites an email; it is listed as invited", async () => {
+      await page.locator('form input[name="email"]').fill(guest);
+      await page.getByRole("button", { name: "Invite", exact: true }).click();
+      await page.getByText(`Invited ${guest}.`).waitFor({ timeout: 15_000 });
+      await page.locator("ul.invited li", { hasText: guest }).waitFor();
+    });
+    let guestCookie = "";
+    const handle = guest.split("@")[0] ?? "";
+    await step("once they sign in, the owner lets them create libraries", async () => {
+      guestCookie = await signIn(guest);
+      await page.reload();
+      const row = page.locator("table.people tr", { hasText: `@${handle}` });
+      await row.waitFor({ timeout: 15_000 });
+      if ((await page.locator("ul.invited li", { hasText: guest }).count()) > 0) {
+        throw new Error(`${guest} is still listed as invited`);
+      }
+      const box = row.getByRole("checkbox", { name: `@${handle} may create libraries` });
+      if (await box.isChecked())
+        throw new Error("creating libraries is on before the owner allows it");
+      // The switch shows what is saved, so it turns on once the server says it held.
+      await box.click();
+      await page.getByText(`@${handle} may create libraries.`).waitFor({ timeout: 15_000 });
+      for (let i = 0; i < 30 && !(await box.isChecked()); i++) await page.waitForTimeout(500);
+      if (!(await box.isChecked())) throw new Error("the switch did not turn on");
+      const me = (await (await apiAs(guestCookie, "/api/v1/me")).json()) as {
+        create_libraries?: boolean;
+        owner?: boolean;
+      };
+      if (me.create_libraries !== true || me.owner !== false) {
+        throw new Error(`the guest's /api/v1/me: ${JSON.stringify(me)}`);
+      }
+    });
+    await step(
+      "a member is not offered the page, and the page and its API refuse them",
+      async () => {
+        for (const [path, method, body] of [
+          ["/api/v1/instance", "GET"],
+          ["/api/v1/instance/people", "GET"],
+          ["/api/v1/instance/invites", "POST", { email: "x@localhost" }],
+          [`/api/v1/instance/people/${handle}`, "PUT", { create_libraries: true }],
+          ["/api/v1/instance/people/dev", "DELETE"],
+        ] as const) {
+          const r = await apiAs(guestCookie, path, method, body);
+          if (r.status !== 404) problems.push(`a member's ${method} ${path}: ${r.status}`);
+        }
+        const shell = await ui(
+          `${base}/instance`,
+          { headers: { Accept: "text/html" } },
+          guestCookie,
+        );
+        if (shell.status !== 404) problems.push(`a member's /instance: ${shell.status}`);
+        const asOwner = await context.cookies();
+        await context.clearCookies();
+        await b.signInAs(guest, "/agents");
+        await page.getByRole("heading", { level: 1, name: "Agents" }).waitFor({ timeout: 15_000 });
+        await page.getByRole("button", { name: "Account menu" }).click();
+        await page
+          .locator(".menu-list")
+          .getByRole("link", { name: "Agents", exact: true })
+          .waitFor();
+        if (
+          (await page.locator(".menu-list").getByRole("link", { name: "Instance" }).count()) > 0
+        ) {
+          throw new Error("the member's avatar menu offers Instance");
+        }
+        if (
+          (await page.locator(".ws-sidebar").getByRole("link", { name: "Instance" }).count()) > 0
+        ) {
+          throw new Error("the member's settings sidebar offers Instance");
+        }
+        await page.keyboard.press("Escape");
+        await context.clearCookies();
+        await context.addCookies(asOwner);
+      },
+    );
+    await step("the instance's settings pass axe, light and dark", async () => {
+      const ready = () =>
+        page.getByRole("heading", { level: 2, name: "People" }).waitFor({ timeout: 15_000 });
+      const found = await axePages(page, [
+        { name: "instance (light)", url: `${base}/instance`, ready },
+        { name: "instance (dark)", url: `${base}/instance`, ready, dark: true },
+      ]);
+      if (found.length > 0) throw new Error(found.join("; "));
+    });
+    await step("the owner removes the person; their session ends", async () => {
+      await page.goto(`${base}/instance`);
+      const row = page.locator("table.people tr", { hasText: `@${handle}` });
+      await row.getByRole("button", { name: "Remove…" }).click();
+      await page.locator("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByText(`Removed @${handle}.`).waitFor({ timeout: 15_000 });
+      const me = await apiAs(guestCookie, "/api/v1/me");
+      if (me.status !== 401) throw new Error(`the removed person's session: ${me.status}`);
+    });
+    return problems;
+  } finally {
+    await b.close();
+  }
+}
+
+/**
  * The per-account cap on open feed sockets (TEMPRA-80), end to end: one account's token opens
  * sockets until one is refused, which must be with FEED_FULL, at the cap at most (sockets the
  * gate's own browsers and agents still hold count, and a close's release may still be on its way).
@@ -6347,6 +6474,12 @@ try {
   );
   for (const p of fresh) console.log(`  - ${p}`);
   if (fresh.length > 0) failed = true;
+  const owned = await instanceSettings().catch((e) => [String(e)]);
+  console.log(
+    `${owned.length === 0 ? "PASS" : "FAIL"} the owner's instance settings: invite, may create libraries, remove; refused to a member`,
+  );
+  for (const p of owned) console.log(`  - ${p}`);
+  if (owned.length > 0) failed = true;
   // The daily blob sweep and digest (v2 spec: A3), run through cf dev's scheduled handler; its
   // recounts go through the local queue (TEMPRA-81) until the sweep is no longer held.
   const sweepProblems = await blobSweep();
