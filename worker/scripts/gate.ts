@@ -76,7 +76,13 @@ const base = `http://127.0.0.1:${port}`;
  */
 mkdirSync(join(WORKER_DIR, ".gate"), { recursive: true });
 const project = mkdtempSync(join(WORKER_DIR, ".gate", "run-"));
-for (const f of ["cloudflare.config.ts", "wrangler.config.ts", "package.json", "tsconfig.json"]) {
+for (const f of [
+  "cloudflare.config.ts",
+  "config.ts",
+  "wrangler.config.ts",
+  "package.json",
+  "tsconfig.json",
+]) {
   copyFileSync(join(WORKER_DIR, f), join(project, f));
 }
 for (const d of ["src", "migrations", "node_modules"]) {
