@@ -165,23 +165,6 @@ async function up(
   if (anthropicKey) await setWorkerSecret(names.name, "ANTHROPIC_API_KEY", anthropicKey);
   await waitForHealth(url);
   const library = await seedAndSmoke(url, email, env);
-  // With a key, the operator's account has the managed agent on in its preview (TEMPRA-222), so
-  // @tempra answers there; staging and production stay off until `bun run admin limits` says.
-  if (anthropicKey && email) {
-    await run(
-      [
-        "bun",
-        "scripts/admin.ts",
-        "limits",
-        "--email",
-        email,
-        "--set",
-        "agent_daily_usd=5",
-        "--remote",
-      ],
-      env,
-    ).catch((e) => console.log(`Could not turn the agent on: ${(e as Error).message}`));
-  }
   return { url, library };
 }
 

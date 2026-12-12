@@ -38,7 +38,7 @@ export interface TempraFile {
 
 /** Everything `defineTempra` takes: the file's settings, plus what the operator's deployments set. */
 export interface TempraSettings extends TempraFile {
-  /** Local dev (`cf dev`, types, dry runs): no domain, no SITE or RENDER, origin localhost. */
+  /** Local dev (`cf dev`, types, dry runs): no domain, no RENDER, origin localhost. */
   local?: boolean;
   /** The Worker's entrypoint, relative to the config's directory; src/index.ts unless set. */
   entrypoint?: string;
@@ -48,8 +48,6 @@ export interface TempraSettings extends TempraFile {
   aliases?: string[];
   /** Hosts that only redirect to the domain with a 301 (www). */
   redirects?: string[];
-  /** The landing page's Worker, bound as SITE outside local dev. */
-  site?: string;
   /**
    * The account database. `<worker>-accounts` unless set. Without an id, cf finds the database by
    * name, or creates it, when it deploys (see `resolveDeployment`).
@@ -96,7 +94,6 @@ export interface Deployment {
   host?: string;
   aliases?: string[];
   redirects?: string[];
-  site?: string;
   /** No id: bound by name, found or created by cf. */
   d1: { name: string; id?: string };
   readReplication?: "auto" | "disabled";
@@ -183,7 +180,6 @@ export function resolveDeployment(s: TempraSettings): Deployment {
     ...(s.domain && { host: s.domain }),
     ...(s.aliases && { aliases: s.aliases }),
     ...(s.redirects && { redirects: s.redirects }),
-    ...(s.site && { site: s.site }),
     d1: {
       name: s.d1?.name ?? `${w}-accounts`,
       ...(s.d1?.id !== undefined && { id: s.d1.id }),
@@ -310,10 +306,6 @@ export function workerConfig(
       // Nightly exports (exports/<library id>/<date>/) older than this are deleted; the newest stays.
       EXPORT_RETENTION_DAYS: bindings.text("30"),
 
-      // Who may create an account (v2 spec: A4): open, invite or closed. Local dev and the gate
-      // override it in .dev.vars.
-      SIGNUP: bindings.text("invite"),
-
       // Storage per library, SQLite plus attachments (v2 spec: Limits).
       LIBRARY_STORAGE_MB: bindings.text("100"),
 
@@ -349,9 +341,6 @@ export function workerConfig(
       // OAuth with browsers' page loads sent on, and hosts that only redirect.
       ALIAS_HOSTS: bindings.text(local ? "" : (d.aliases ?? []).join(",")),
       REDIRECT_HOSTS: bindings.text(local ? "" : (d.redirects ?? []).join(",")),
-      // The landing page (site/), by service binding: signed-out `/` and the site's paths.
-      // Not bound locally: cf dev runs this Worker alone.
-      ...(local || !d.site ? {} : { SITE: bindings.worker({ worker: d.site }) }),
       // The operator's portal (TEMPRA-278), where /waitlist sends the operator; "" for none.
       ADMIN_ORIGIN: bindings.text(local || !d.admin ? "" : `https://${d.admin.host}`),
       ...(d.mailFrom

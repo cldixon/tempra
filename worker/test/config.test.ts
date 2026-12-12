@@ -126,12 +126,8 @@ describe("each deployment has its own agent queue", () => {
 
 // TEMPRA-284, TEMPRA-286: while production is invite-only, the landing page's one way in is the
 // Sign in pill in its header, which signs people in or puts them on the list.
-describe("the landing page's calls to action match production's SIGNUP", () => {
+describe("the landing page's calls to action", () => {
   test("invite in production: Sign in, never Join now, Request access, Sign up or Get started", async () => {
-    const worker = (await (
-      await config({ isPreview: false, mode: "production" } as never)
-    ).worker) as { env: Record<string, unknown> };
-    expect(JSON.stringify(worker.env.SIGNUP)).toContain("invite");
     const site = new URL("../../site/src/", import.meta.url);
     const file = (p: string) => Bun.file(new URL(p, site));
     if (!(await file("pages/index.astro").exists())) return; // worker/ built on its own
@@ -209,7 +205,7 @@ describe("each deployment has its own render Worker", () => {
 });
 
 // TEMPRA-276 (tempra-dev decisions/the-app-at-tempra-dev.md): the app at the apex, app.tempra.dev
-// an alias, www a redirect, the landing page bound as SITE. Built from the config alone, so a
+// an alias, www a redirect. Built from the config alone, so a
 // fresh account gets the same hosts from a deploy.
 describe("hosts and the landing page", () => {
   async function worker(mode?: string) {
@@ -227,21 +223,18 @@ describe("hosts and the landing page", () => {
     expect(w.env.APP_ORIGIN).toMatchObject({ value: "https://tempra.dev" });
     expect(w.env.ALIAS_HOSTS).toMatchObject({ value: "app.tempra.dev" });
     expect(w.env.REDIRECT_HOSTS).toMatchObject({ value: "www.tempra.dev" });
-    expect(w.env.SITE).toMatchObject({ worker: "tempra-site" });
   });
 
-  test("staging and previews have one host each and the same landing page", async () => {
+  test("staging and previews have one host each", async () => {
     const w = await worker("staging");
     expect(w.domains).toEqual(["staging.tempra.dev"]);
-    expect(w.env.SITE).toMatchObject({ worker: "tempra-site" });
-    expect(previewDeployment("7")).toMatchObject({ host: "pr-7.tempra.dev", site: "tempra-site" });
+    expect(previewDeployment("7")).toMatchObject({ host: "pr-7.tempra.dev" });
     expect(previewDeployment("7").aliases).toBeUndefined();
   });
 
-  test("local dev binds no site and attaches no host", async () => {
+  test("local dev attaches no host", async () => {
     const w = await worker();
     expect(w.domains).toEqual([]);
-    expect(w.env.SITE).toBeUndefined();
   });
 });
 
@@ -337,7 +330,6 @@ describe("an instance from tempra.config.json", () => {
     expect(w.env.RENDER).toMatchObject({ worker: "acme-docs-render", exportName: "Renderer" });
     expect(w.env.LIBRARY).toMatchObject({ worker: "acme-docs" });
     // Nothing of the operator's: no site, portal, mail sender, aliases or origin it cannot know.
-    expect(w.env.SITE).toBeUndefined();
     expect(w.env.EMAIL).toBeUndefined();
     expect(w.env.ADMIN_ORIGIN).toMatchObject({ value: "" });
     expect(w.env.APP_ORIGIN).toMatchObject({ value: "" });

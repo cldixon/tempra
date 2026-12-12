@@ -104,10 +104,6 @@
           "type": "text",
           "value": "30"
         },
-        "SIGNUP": {
-          "type": "text",
-          "value": "invite"
-        },
         "LIBRARY_STORAGE_MB": {
           "type": "text",
           "value": "100"
@@ -299,10 +295,6 @@
           "type": "text",
           "value": "30"
         },
-        "SIGNUP": {
-          "type": "text",
-          "value": "invite"
-        },
         "LIBRARY_STORAGE_MB": {
           "type": "text",
           "value": "100"
@@ -350,10 +342,6 @@
         "REDIRECT_HOSTS": {
           "type": "text",
           "value": "www.tempra.dev"
-        },
-        "SITE": {
-          "type": "worker",
-          "worker": "tempra-site"
         },
         "ADMIN_ORIGIN": {
           "type": "text",
@@ -503,10 +491,6 @@
           "type": "text",
           "value": "30"
         },
-        "SIGNUP": {
-          "type": "text",
-          "value": "invite"
-        },
         "LIBRARY_STORAGE_MB": {
           "type": "text",
           "value": "100"
@@ -554,10 +538,6 @@
         "REDIRECT_HOSTS": {
           "type": "text",
           "value": ""
-        },
-        "SITE": {
-          "type": "worker",
-          "worker": "tempra-site"
         },
         "ADMIN_ORIGIN": {
           "type": "text",
@@ -699,10 +679,6 @@
           "type": "text",
           "value": "30"
         },
-        "SIGNUP": {
-          "type": "text",
-          "value": "invite"
-        },
         "LIBRARY_STORAGE_MB": {
           "type": "text",
           "value": "100"
@@ -750,10 +726,6 @@
         "REDIRECT_HOSTS": {
           "type": "text",
           "value": ""
-        },
-        "SITE": {
-          "type": "worker",
-          "worker": "tempra-site"
         },
         "ADMIN_ORIGIN": {
           "type": "text",

@@ -29,7 +29,6 @@ const PRODUCTION: TempraSettings = {
   domain: "tempra.dev",
   aliases: ["app.tempra.dev"],
   redirects: ["www.tempra.dev"],
-  site: "tempra-site",
   d1: { name: "tempra-accounts", id: "60dcce9c-4a20-44db-8d49-1ee040225c4d" },
   readReplication: "auto",
   r2: "tempra-blobs",
@@ -54,7 +53,6 @@ const STAGING: TempraSettings = {
   renderWorker: "tempra-render-staging",
   domain: "staging.tempra.dev",
   // Production's landing page, so staging shows what tempra.dev will.
-  site: "tempra-site",
   d1: { name: "tempra-accounts-staging", id: "d66e1ceb-591e-419d-ba51-9cc32b87f658" },
   readReplication: "auto",
   r2: "tempra-blobs-staging",
@@ -87,7 +85,6 @@ function previewSettings(pr: string, ids: { d1?: string; kv?: string } = {}): Te
     render: true,
     renderWorker: `tempra-render-pr-${pr}`,
     domain: `pr-${pr}.tempra.dev`,
-    site: "tempra-site",
     d1: { name: `tempra-accounts-pr-${pr}`, id: ids.d1 ?? "" },
     r2: `tempra-blobs-pr-${pr}`,
     kv: ids.kv ?? "",
