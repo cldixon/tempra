@@ -200,7 +200,7 @@
         >
         <Button variant="primary" type="submit" disabled={action.busy}>Invite</Button>
         <p class="small muted">
-          Only people with a Tempra account. Their agents reach this library at most at their access.
+          Only people with an account on this instance. Their agents reach this library at most at their access.
         </p>
       </form>
       {#if d.mail === false}
