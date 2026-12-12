@@ -12,7 +12,6 @@ import {
   reportText,
   usd,
 } from "../src/costs";
-import { agentSpendLine, digestText } from "../src/sweep";
 import { bunD1 } from "./d1";
 
 describe("cost report (TEMPRA-233)", () => {
@@ -138,7 +137,7 @@ describe("cost report (TEMPRA-233)", () => {
     expect(amount(25e9)).toBe("25.00B");
   });
 
-  test("the digest's @tempra line reads this month's agent_usage", async () => {
+  test("@tempra's spend this month reads agent_usage", async () => {
     const { d1, db } = bunD1();
     const add = db.prepare(
       "INSERT INTO agent_usage (user, day, micro_usd, calls, turns) VALUES (?, ?, ?, ?, ?)",
@@ -148,20 +147,5 @@ describe("cost report (TEMPRA-233)", () => {
     add.run("u2", "2026-10-15", 500_000, 2, 1);
     const spend = await agentSpendThisMonth(d1, new Date("2026-10-16T12:00:00Z"));
     expect(spend).toEqual({ usd: 1.5, projected: 3, turns: 2, accounts: 2 });
-    expect(agentSpendLine(spend)).toBe(
-      "@tempra this month: $1.50 so far, about $3.00 projected (2 turns, 2 accounts).",
-    );
-    const day = {
-      libraries: 1,
-      stored: 0,
-      referenced: 0,
-      orphaned: 0,
-      deleted: 0,
-      recount: "open" as const,
-      attention: [],
-      health: [],
-    };
-    expect(digestText({ ...day, agentSpend: spend })).toContain(agentSpendLine(spend));
-    expect(digestText(day)).not.toContain("@tempra");
   });
 });

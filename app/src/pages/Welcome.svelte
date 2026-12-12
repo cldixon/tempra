@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, Field } from "@tempra/design/components";
+  import { Button, Field, Notice } from "@tempra/design/components";
   import { field, post } from "../api";
   import { useAction } from "../load.svelte.ts";
   import type { Me } from "../ui";
@@ -9,11 +9,15 @@
   /**
    * First run (v2 spec: Onboarding): give a name (optional, TEMPRA-54), pick a handle and name
    * the first library, both parts of the library's address (H-12), then land on the new
-   * library's home, which shows how to connect an agent and waits for its first write.
+   * library's home, which shows how to connect an agent and waits for its first write. A person
+   * who may not create libraries (TEMPRA-244) gives a name and a handle only, and waits for a
+   * library to be shared with them.
    */
   let { me }: { me: Me | null } = $props();
   useTitle(() => "Welcome");
   const action = useAction();
+  const mayCreate = $derived(me?.create_libraries !== false);
+  let saved = $state(false);
 
   function submit(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
     e.preventDefault();
@@ -22,12 +26,16 @@
     const form = e.currentTarget;
     const handle = field(form, "handle");
     const name = field(form, "name").trim();
-    const slug = field(form, "library");
-    const starter = field(form, "starter") === "1";
     void action.run(async () => {
       if (name && name !== (m.name ?? "")) await post("/api/v1/account", { name }, "PATCH");
       if (handle.toLowerCase() !== m.handle)
         await post("/api/v1/account/handle", { handle }, "PUT");
+      if (!mayCreate) {
+        saved = true;
+        return;
+      }
+      const slug = field(form, "library");
+      const starter = field(form, "starter") === "1";
       const lib = await post<{ owner: string; slug: string }>("/api/v1/libraries", {
         slug,
         starter,
@@ -43,6 +51,10 @@
 {:else}
   <h1>Welcome</h1>
   {#if action.error}<div class="notice">{action.error}</div>{/if}
+  {#if !mayCreate}
+    <p>Nothing is shared with you yet. When someone invites you to a library, it is in <a href="/invitations">Invitations</a>.</p>
+    {#if saved}<Notice tone="ok">Saved.</Notice>{/if}
+  {/if}
   <form onsubmit={submit}>
     <Field
       label="Name"
@@ -67,6 +79,7 @@
         spellcheck="false"
       /></Field
     >
+    {#if mayCreate}
     <Field
       label="First library"
       hint="The last part of its address. Lowercase letters, digits and -."
@@ -85,8 +98,9 @@
         <input type="checkbox" name="starter" value="1" defaultChecked /> Add a guide page
       </label>
     </p>
+    {/if}
     <p>
-      <Button variant="primary" type="submit" disabled={action.busy}>Create</Button>
+      <Button variant="primary" type="submit" disabled={action.busy}>{mayCreate ? "Create" : "Save"}</Button>
     </p>
   </form>
 {/if}

@@ -3,20 +3,13 @@ import type { Mailer } from "./signin";
 
 /**
  * Outgoing mail through a Queue (TEMPRA-89; tempra-dev: decisions/mail-through-a-queue): mail
- * nobody is waiting on (invitations, notification batches, quota notices, the waitlist's, the
- * operator's digest) is queued on MAIL_QUEUE, one message per mail, and the consumer sends it
+ * nobody is waiting on (invitations, notification batches, account notices) is queued on MAIL_QUEUE, one message per mail, and the consumer sends it
  * with backoff. Each mail carries a dedupe key, claimed in D1 `mail_sent` before sending, so a
  * redelivery never mails twice. Sign-in links stay synchronous (signin.ts `sendLink`). Free of
  * Worker APIs: index.ts wires the Queue and the binding, tests drive the consumer.
  */
 
-export type MailKind =
-  | "invitation"
-  | "notification"
-  | "quota"
-  | "waitlist"
-  | "account"
-  | "operator";
+export type MailKind = "invitation" | "notification" | "account";
 
 /** One mail to send: what producers hand the outbox. */
 export interface OutgoingMail {

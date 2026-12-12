@@ -26,7 +26,6 @@ import {
   MaintenanceSchedule,
   runMaintenance,
 } from "./maintain";
-import { recordStorage, StorageReport } from "./quota";
 import { prepareRestore, type RestoreOutcome, type RestoreTarget } from "./recovery";
 import {
   addCost,
@@ -50,10 +49,6 @@ export class Library extends DurableObject<Env> {
   private alarmChecked = false;
   /** Writes the reads counted in memory a few seconds after the first of them (TEMPRA-87). */
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The library's storage in D1, for the account's quota across libraries (TEMPRA-232). */
-  private readonly storage = new StorageReport((bytes) =>
-    recordStorage(this.env.DB, this.libraryId(), bytes),
-  );
   private readonly schedule = new MaintenanceSchedule(
     {
       getAlarm: () => this.ctx.storage.getAlarm(),
@@ -167,7 +162,6 @@ export class Library extends DurableObject<Env> {
       } catch (e) {
         console.error("maintenance alarm failed", e);
       }
-      if (this.store.headSeq() > before) this.storage.changed(() => this.store.storageBytes());
     }
     if (this.store.pendingReads() > 0) this.flushSoon();
     return result;
@@ -380,7 +374,7 @@ export class Library extends DurableObject<Env> {
 
   /**
    * After a pass: the library's health row in D1 (TEMPRA-92), written only when it changed, and
-   * its storage for the account's quota (TEMPRA-232). Never throws: a row not written is caught
+   * its storage. Never throws: a row not written is caught
    * by the digest as an overdue pass.
    */
   private async reportHealth(failure: string | null) {

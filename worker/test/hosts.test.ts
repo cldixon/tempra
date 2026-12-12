@@ -3,7 +3,8 @@ import { aliasMoves, hostRedirect, hostsFrom, linkOrigin, ownHostnames } from ".
 import { setup } from "./harness";
 
 // TEMPRA-276 (tempra-dev decisions/the-app-at-tempra-dev.md): the app at tempra.dev, the landing
-// page its signed-out home, app.tempra.dev kept as an alias, www redirected.
+// page its signed-out home, app.tempra.dev kept as an alias, www redirected. Since TEMPRA-244 the
+// landing page is not served by the app.
 
 const HOSTS = hostsFrom({
   APP_ORIGIN: "https://tempra.dev",
@@ -119,80 +120,31 @@ describe("hosts", () => {
   });
 });
 
-describe("the landing page is the signed-out home", () => {
-  /** A stand-in for the tempra-site Worker: what it was asked for, and a page that says so. */
-  function fakeSite() {
-    const asked: Request[] = [];
-    return {
-      asked,
-      async fetch(req: Request) {
-        asked.push(req);
-        return new Response(`site ${new URL(req.url).pathname}`, {
-          headers: {
-            "Content-Type": "text/html",
-            "Content-Security-Policy": "default-src 'none'; style-src 'self'",
-          },
-        });
-      },
-    };
-  }
-
-  test("signed out, / is the site's page, with no cookie sent and no caching across sign-in", async () => {
-    const s = setup();
-    const site = fakeSite();
-    s.deps.site = site;
-    const r = await s.anon.request("/", { headers: { ...HTML, Cookie: "other=1" } });
-    expect(r.status).toBe(200);
-    expect(await r.text()).toBe("site /");
-    expect(r.headers.get("Content-Security-Policy")).toBe("default-src 'none'; style-src 'self'");
-    expect(r.headers.get("Cache-Control")).toBe("private, no-cache");
-    expect(r.headers.get("Vary")).toContain("Cookie");
-    expect(site.asked).toHaveLength(1);
-    expect(site.asked[0]?.headers.get("Cookie")).toBeNull();
-  });
-
-  test("a session that no longer works gets the landing page too", async () => {
-    const s = setup();
-    s.deps.site = fakeSite();
-    const r = await s.anon.request("/", { headers: { Cookie: "__Host-tempra_session=gone" } });
-    expect(await r.text()).toBe("site /");
-  });
-
-  test("signed in, / is the app", async () => {
-    const s = setup();
-    const site = fakeSite();
-    s.deps.site = site;
-    const r = await s.app.request("/", { headers: HTML });
-    expect(r.status).toBe(200);
-    expect(await r.text()).toContain('id="tempra-boot"');
-    expect(site.asked).toHaveLength(0);
-  });
-
-  test("the site's own paths are the site's, signed in or not", async () => {
-    const s = setup();
-    const site = fakeSite();
-    s.deps.site = site;
-    for (const path of ["/terms", "/privacy", "/sitemap.xml", "/robots.txt", "/_astro/x.css"]) {
-      for (const who of [s.anon, s.app]) {
-        const r = await who.request(path);
-        expect([path, r.status, await r.text()]).toEqual([path, 200, `site ${path}`]);
-      }
-    }
-    // A library's page is still the app's.
-    const lib = await s.app.request("/owner/demo/", { headers: HTML });
-    expect(lib.status).toBe(200);
-    expect(await lib.text()).toContain('id="tempra-boot"');
-  });
-
-  test("without the site (local dev), / goes to sign-in and terms to tempra.dev, as before", async () => {
+describe("the signed-out home (TEMPRA-244: no landing page in the app)", () => {
+  test("signed out, / goes to sign-in once the instance is claimed", async () => {
     const s = setup();
     const r = await s.anon.request("/", { headers: HTML });
     expect(r.status).toBe(302);
     expect(r.headers.get("Location")).toBe("/sign-in?next=%2F");
-    const terms = await s.anon.request("/terms");
-    expect(terms.status).toBe(301);
-    expect(terms.headers.get("Location")).toBe("https://tempra.dev/terms");
-    expect((await s.anon.request("/robots.txt")).status).toBe(404);
+    const stale = await s.anon.request("/", { headers: { Cookie: "__Host-tempra_session=gone" } });
+    expect(stale.status).toBe(302);
+  });
+
+  test("signed out on an unclaimed instance, / goes to /claim", async () => {
+    const s = setup({ unclaimed: true });
+    const r = await s.anon.request("/", { headers: HTML });
+    expect(r.status).toBe(302);
+    expect(r.headers.get("Location")).toBe("/claim");
+  });
+
+  test("signed in, / is the app, and the site's paths are not served", async () => {
+    const s = setup();
+    const r = await s.app.request("/", { headers: HTML });
+    expect(r.status).toBe(200);
+    expect(await r.text()).toContain('id="tempra-boot"');
+    for (const path of ["/terms", "/privacy", "/robots.txt"]) {
+      expect([path, (await s.anon.request(path)).status]).not.toEqual([path, 200]);
+    }
   });
 
   test("the alias moves a browser to the host before the app sees it", async () => {

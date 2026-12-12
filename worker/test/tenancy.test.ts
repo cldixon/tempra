@@ -580,3 +580,82 @@ for (const authCache of [false, true])
       expect(API).toBe("/api/v1/libraries/owner/demo");
     });
   });
+
+describe("who may create libraries (TEMPRA-244)", () => {
+  test("an invited person cannot, by any path, until the owner allows it", async () => {
+    const s = setup();
+    const { SESSION_COOKIE } = await import("../src/session");
+    const { begin, register, submit, exchange, mcp } = await import("./oauth-flow");
+    const guest = await s.accounts.user("guest@example.com");
+    await s.accounts.share("lib-1", guest.id, "write", "user_1");
+    const cookie = `${SESSION_COOKIE}=${s.sessionFor(guest.id)}`;
+    const asGuest = {
+      request: (input: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        headers.set("Cookie", [headers.get("Cookie"), cookie].filter(Boolean).join("; "));
+        return s.anon.request(input, { ...init, headers });
+      },
+    } as S["app"];
+    const viaSession = () =>
+      asGuest.request("/api/v1/libraries", {
+        method: "POST",
+        headers: { Origin: ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: "mine" }),
+      });
+    const human = await s.accounts.createToken({
+      libraryId: "lib-1",
+      actor: guest.actor,
+      scope: "write",
+      prefix: null,
+      expires: null,
+      mcpTiers: "all",
+      createdBy: guest.id,
+    });
+    const viaBearer = (token: string, slug: string) =>
+      s.anon.request("/api/v1/libraries", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ slug }),
+      });
+    const code = async (r: Response) => [r.status, ((await r.json()) as { code: string }).code];
+
+    // The app's session, and a human: token.
+    expect(await code(await viaSession())).toEqual([403, "create_not_allowed"]);
+    expect(await code(await viaBearer(human.secret, "mine"))).toEqual([403, "create_not_allowed"]);
+    // /me tells the app to hide New library.
+    const me = async () =>
+      (await (await asGuest.request("/api/v1/me")).json()) as { create_libraries: boolean };
+    expect((await me()).create_libraries).toBe(false);
+
+    // Consent offers no "Create libraries", and asking for it anyway grants nothing.
+    const clientId = await register(asGuest);
+    const flow = await begin(asGuest, clientId);
+    expect(flow.html).not.toContain("Create libraries");
+    const done = await submit(asGuest, flow, {
+      ...approve,
+      libraries: "all",
+      library: "",
+      new_library: "sneaky",
+      create_libraries: "on",
+    });
+    expect(done.status).toBe(302);
+    const tokens = await exchange(
+      asGuest,
+      clientId,
+      done.headers.get("Location") ?? "",
+      flow.verifier,
+    );
+    const { call } = await mcp(asGuest, tokens.access_token);
+    expect((await call("create_library", { slug: "agent-made" })).isError).toBe(true);
+    expect((await viaBearer(tokens.access_token, "app-made")).status).toBe(403);
+    expect(await s.accounts.libraries(guest.id)).toEqual([]);
+
+    // Allowed by the owner: the session creates; a connection asks for the choice again.
+    await s.accounts.setMayCreateLibraries(guest.id, true);
+    expect((await viaSession()).status).toBe(201);
+    expect((await viaBearer(human.secret, "by-token")).status).toBe(201);
+    expect((await me()).create_libraries).toBe(true);
+    const later = await begin(asGuest, await register(asGuest));
+    expect(later.html).toContain("Create libraries");
+  });
+});

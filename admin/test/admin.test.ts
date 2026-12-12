@@ -18,10 +18,6 @@ function fakeOperator(people: People) {
       calls.push(["invite", who, email]);
       return "invited" as Outcome;
     },
-    async decide(who, email, decision) {
-      calls.push(["decide", who, email, decision]);
-      return decision === "dismissed" ? "dismissed" : "invited";
-    },
     async activity(who) {
       calls.push(["activity", who]);
       return {
@@ -36,7 +32,6 @@ function fakeOperator(people: People) {
 }
 
 const PEOPLE: People = {
-  waiting: [{ email: "asked@example.com", asked: "2026-11-01T09:00:00.000Z" }],
   signedUp: [
     {
       email: "in@example.com",
@@ -70,7 +65,7 @@ describe("the operator's portal (TEMPRA-278)", async () => {
     const { op, calls } = fakeOperator(PEOPLE);
     const none = await app.request("/", {}, env(op));
     expect(none.status).toBe(403);
-    expect(await none.text()).not.toContain("asked@example.com");
+    expect(await none.text()).not.toContain("in@example.com");
     const other = await s.sign(claims(Date.now(), { email: "someone@example.com" }));
     const r = await app.request("/", { headers: { "Cf-Access-Jwt-Assertion": other } }, env(op));
     expect(r.status).toBe(403);
@@ -91,7 +86,7 @@ describe("the operator's portal (TEMPRA-278)", async () => {
     expect(none.headers.get("Cache-Control")).toBe("no-store");
   });
 
-  test("the page: invite, the three lists and activity, under a strict CSP", async () => {
+  test("the page: invite, the two lists and activity, under a strict CSP", async () => {
     const { op, calls } = fakeOperator(PEOPLE);
     const r = await app.request("/", await signedIn(), env(op));
     expect(r.status).toBe(200);
@@ -99,8 +94,9 @@ describe("the operator's portal (TEMPRA-278)", async () => {
     // Dark, as the server pages and the landing page are (TEMPRA-285).
     expect(html).toContain('<html lang="en" data-theme="dark"><head>');
     expect(html).toContain('action="/invite"');
-    expect(html).toContain("Waiting (1)");
-    expect(html).toContain("asked@example.com");
+    // No waitlist (TEMPRA-244).
+    expect(html).not.toContain("Waiting");
+    expect(html).not.toContain('action="/decide"');
     expect(html).toContain("Signed up (1)");
     expect(html).toContain("@in");
     expect(html).toContain("31 Oct 2026, 14:05 UTC");
@@ -117,7 +113,7 @@ describe("the operator's portal (TEMPRA-278)", async () => {
     expect(calls).toContainEqual(["activity", OPERATOR]);
   });
 
-  test("invite and decide go to the app from this page only, then back with what happened", async () => {
+  test("invite goes to the app from this page only, then back with what happened", async () => {
     const { op, calls } = fakeOperator(PEOPLE);
     const form = (body: Record<string, string>, origin = ORIGIN) =>
       signedIn({
@@ -136,15 +132,11 @@ describe("the operator's portal (TEMPRA-278)", async () => {
     expect(r.headers.get("Location")).toBe("/?done=invited&email=new%40example.com");
     const back = await app.request(r.headers.get("Location") ?? "", await signedIn(), env(op));
     expect(await back.text()).toContain("new@example.com is invited and has been emailed.");
-    const d = await app.request(
-      "/decide",
-      await form({ email: "asked@example.com", decision: "dismissed" }),
-      env(op),
-    );
-    expect(d.headers.get("Location")).toBe("/?done=dismissed&email=asked%40example.com");
-    expect(calls.filter((c) => c[0] === "invite" || c[0] === "decide")).toEqual([
+    // The waitlist's decisions are gone with it (TEMPRA-244).
+    const d = await app.request("/decide", await form({ email: "asked@example.com" }), env(op));
+    expect(d.status).toBe(404);
+    expect(calls.filter((c) => c[0] === "invite")).toEqual([
       ["invite", OPERATOR, "new@example.com"],
-      ["decide", OPERATOR, "asked@example.com", "dismissed"],
     ]);
   });
 

@@ -54,17 +54,18 @@ function defaultForm(
   request: AuthRequest,
   details: ConsentDescription,
   libs: ReachableLibrary[],
+  mayCreate: boolean,
 ): ConsentForm {
   const wantsWrite = request.scope.length === 0 || request.scope.includes("tempra:write");
   return {
     libraries: "all",
     selected: [],
-    newLibrary: libs.length === 0 ? "notes" : "",
+    newLibrary: libs.length === 0 && mayCreate ? "notes" : "",
     access: wantsWrite ? "write" : "read",
     prefix: "",
     actor: defaultActor(details),
     tiers: "all",
-    create: wantsWrite,
+    create: wantsWrite && mayCreate,
   };
 }
 
@@ -179,7 +180,10 @@ export function registerAppRoutes<E extends AppEnv>(
     try {
       const request = await oauth.parseAuthRequest(c.req.raw);
       const details = await oauth.describeConsent(request);
-      const libs = await accounts.reachable(user.id);
+      const [libs, mayCreate] = await Promise.all([
+        accounts.reachable(user.id),
+        accounts.mayCreateLibraries(user.id),
+      ]);
       const consent = await oauth.beginConsent(request);
       return html(
         consentPage({
@@ -188,7 +192,8 @@ export function registerAppRoutes<E extends AppEnv>(
           signedInAs: user.email,
           self: selfUrl(c.req.url),
           libraries: libs,
-          form: defaultForm(request, details, libs),
+          form: defaultForm(request, details, libs, mayCreate),
+          mayCreate,
         }),
         consent.headers,
       );
@@ -215,7 +220,16 @@ export function registerAppRoutes<E extends AppEnv>(
       const oauthReq = await oauth.parseAuthRequest(new Request(c.req.url)).catch(() => null);
       // Not offered to an app that asked to read only, so not something to refuse either.
       if (oauthReq && !offersCreate(oauthReq)) form.create = false;
-      const libs = await accounts.reachable(user.id);
+      const [libs, mayCreate] = await Promise.all([
+        accounts.reachable(user.id),
+        accounts.mayCreateLibraries(user.id),
+      ]);
+      // Not offered to someone the owner has not allowed to create libraries (TEMPRA-244):
+      // neither is granted, whatever the form says.
+      if (!mayCreate) {
+        form.create = false;
+        form.newLibrary = "";
+      }
       const problem = validate(form, libs);
       if (problem) {
         // The handle is still unused, so the same page can be shown again with the error.
@@ -238,6 +252,7 @@ export function registerAppRoutes<E extends AppEnv>(
             libraries: libs,
             form,
             error: problem,
+            mayCreate,
           }),
           undefined,
           400,

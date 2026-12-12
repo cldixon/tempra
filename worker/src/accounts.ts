@@ -3,7 +3,7 @@ import { hashToken, newTokenSecret } from "./auth";
 import { sha256Hex } from "./format/hash";
 import { normalizeDir } from "./format/paths";
 import { checkHandle, HANDLE_HOLD_DAYS, handleFromEmail } from "./handles";
-import { type Limits, limitsFrom, overLimit } from "./limits";
+import { LIMITS, overLimit } from "./limits";
 import { StoreError } from "./store/errors";
 
 /** A library, addressed as {owner}/{slug} (v2 spec: Tenancy and authorization). */
@@ -162,28 +162,32 @@ export interface Accounts {
   /** The users row for a verified email, created (with a free handle) on first sign-in. */
   user(email: string): Promise<User>;
   /**
-   * Whether this email may sign in under the deployment's SIGNUP mode (v2 spec: A4): an existing
-   * account always may; open lets anyone in, invite only emails on the invite list.
+   * Whether this email may be sent a sign-in link (TEMPRA-244): an existing account (which an
+   * invitation to a library makes, `invite`), or an email on the invite list. Nobody else.
    */
-  mayJoin(email: string, mode: SignupMode): Promise<boolean>;
+  mayJoin(email: string): Promise<boolean>;
+  /** The instance's own settings (TEMPRA-244): its owner, once claimed, and @tempra's cap. */
+  instance(): Promise<InstanceSettings>;
   /**
-   * Records an email that asked for access (TEMPRA-125). `added` when it is new (the person is
-   * told once); `notify` when the operator should be told too: it takes one of the day's notices
-   * (WAITLIST_NOTICES_PER_DAY).
+   * Makes the account for this email (or finds it) the instance's owner, signing it up if new;
+   * null when the instance already has an owner, so the claim is refused.
    */
-  joinWaitlist(email: string, ip: string | null): Promise<{ added: boolean; notify: boolean }>;
-  /** Emails waiting for the operator's decision, oldest first. */
-  waitlist(): Promise<WaitlistEntry[]>;
+  claim(email: string): Promise<User | null>;
+  /** Whether the person may create libraries: the owner always, anyone else when allowed. */
+  mayCreateLibraries(userId: string): Promise<boolean>;
+  /** The owner allows or stops a person creating libraries; false when there is no such person. */
+  setMayCreateLibraries(userId: string, allowed: boolean): Promise<boolean>;
+  /** @tempra's daily cap for the instance in US dollars; null returns to the default. */
+  setAgentDailyUsd(usd: number | null): Promise<void>;
+  /** The instance's people, for its owner: each account with whether it may create libraries. */
+  instancePeople(): Promise<InstancePerson[]>;
   /**
-   * Decides a waiting email: `invited` also puts it on the invite list. False when it is not
-   * waiting (unknown, or decided already).
-   */
-  decideWaitlist(email: string, decision: "invited" | "dismissed"): Promise<boolean>;
-  /**
-   * The operator invites an email directly (TEMPRA-278, operator.ts): on the invite list, and a
-   * waiting waitlist row decided as invited. `added` when it was not invited before.
+   * An email on the invite list (TEMPRA-278, operator.ts; `bun run admin invite`): it may be sent
+   * a sign-in link before it has an account. `added` when it was not invited before.
    */
   inviteEmail(email: string): Promise<{ added: boolean }>;
+  /** Takes an email off the invite list; an account it made stays. */
+  uninviteEmail(email: string): Promise<boolean>;
   /**
    * Everyone invited, newest first, with the account each made (TEMPRA-278): `account` is null
    * until they sign up. Bounded by the invite list, which only the operator grows.
@@ -293,9 +297,7 @@ export interface Accounts {
   createToken(t: NewToken): Promise<{ id: string; secret: string }>;
   /** Revokes a token on one of the user's libraries, or one they minted; 404 for anything else. */
   revokeToken(id: string, userId: string): Promise<void>;
-  /** The account's limits: defaults with its overrides. */
-  limits(userId: string): Promise<Limits>;
-  /** What the account uses against its limits. */
+  /** What the account uses against its limits (limits.ts). */
   usage(userId: string): Promise<{ libraries: number; tokens: number }>;
   /** Moves the account to a new, confirmed email address; 409 if another account has it. */
   setEmail(userId: string, email: string): Promise<void>;
@@ -440,7 +442,25 @@ export function checkLine(
   return s;
 }
 
-export type SignupMode = "open" | "invite" | "closed";
+/** @tempra's daily cap for the instance when the owner set none, in US dollars at list price. */
+export const DEFAULT_AGENT_DAILY_USD = 5;
+
+/** The instance's own settings (TEMPRA-244): D1 `instance`, one row. */
+export interface InstanceSettings {
+  /** The owner's users id; null until someone claims the instance with its setup code. */
+  owner: string | null;
+  /** @tempra's daily cap for the whole instance, in US dollars (DEFAULT_AGENT_DAILY_USD unset). */
+  agentDailyUsd: number;
+}
+
+/** A person on the instance, as its owner manages them. */
+export interface InstancePerson {
+  handle: string;
+  email: string;
+  owner: boolean;
+  createLibraries: boolean;
+  created: string;
+}
 
 /** An invited email and, once they signed up, their account (TEMPRA-278). */
 export interface InvitedEntry {
@@ -466,19 +486,6 @@ export interface ActivityCounts {
   agents: Windows;
 }
 
-export interface WaitlistEntry {
-  email: string;
-  created: string;
-}
-
-/** At most this many waitlist notices a day reach the operator; the digest counts the rest. */
-export const WAITLIST_NOTICES_PER_DAY = 10;
-
-/** The deployment's SIGNUP var; anything unknown counts as invite. */
-export function signupMode(value: string | undefined): SignupMode {
-  return value === "open" || value === "closed" ? value : "invite";
-}
-
 /** The ledger actor of a person: `human:<handle>` (spec: Auth, identity and actors). */
 export const humanActor = (handle: string) => `human:${handle}`;
 
@@ -488,19 +495,12 @@ export { checkHandle } from "./handles";
 const holdCutoff = () => new Date(Date.now() - HANDLE_HOLD_DAYS * 86_400_000).toISOString();
 
 export function d1Accounts(db: D1Database): Accounts {
-  const limitsOf = async (userId: string) => {
-    const row = await db
-      .prepare("SELECT limits FROM users WHERE id = ?")
-      .bind(userId)
-      .first<{ limits: string | null }>();
-    return limitsFrom(row?.limits);
-  };
   const byEmail = (email: string) =>
     db
       .prepare("SELECT id, email, actor, handle, theme, name FROM users WHERE email = ?")
       .bind(email)
       .first<User>();
-  return {
+  const self: Accounts = {
     async user(email) {
       const found = await byEmail(email);
       if (found) return found;
@@ -535,76 +535,101 @@ export function d1Accounts(db: D1Database): Accounts {
       }
       throw new StoreError(500, "internal", "Could not find a free handle.");
     },
-    async mayJoin(email, mode) {
-      if (mode === "open" || (await byEmail(email))) return true;
-      if (mode === "closed") return false;
-      const invited = await db
-        .prepare("SELECT 1 AS x FROM invites WHERE email = ?")
-        .bind(email)
-        .first();
-      return invited !== null;
-    },
-    async joinWaitlist(email, ip) {
-      const now = new Date();
-      const added = await db
-        .prepare("INSERT OR IGNORE INTO waitlist (email, created, ip) VALUES (?, ?, ?)")
-        .bind(email, now.toISOString(), ip)
-        .run();
-      if (!added.meta.changes) return { added: false, notify: false };
-      const dayAgo = new Date(now.getTime() - 86_400_000).toISOString();
-      const claimed = await db
+    async mayJoin(email) {
+      // One query: an account (suspension is checked at sign-in's end) or the invite list.
+      const row = await db
         .prepare(
-          `UPDATE waitlist SET notified = ?1 WHERE email = ?2
-             AND (SELECT COUNT(*) FROM waitlist WHERE notified > ?3) < ?4`,
+          `SELECT EXISTS (SELECT 1 FROM users WHERE email = ?1)
+               OR EXISTS (SELECT 1 FROM invites WHERE email = ?1) AS ok`,
         )
-        .bind(now.toISOString(), email, dayAgo, WAITLIST_NOTICES_PER_DAY)
-        .run();
-      return { added: true, notify: claimed.meta.changes > 0 };
+        .bind(email)
+        .first<{ ok: number }>();
+      return (row?.ok ?? 0) === 1;
     },
-    async waitlist() {
+    async instance() {
+      const row = await db
+        .prepare("SELECT owner, agent_daily_usd FROM instance WHERE id = 1")
+        .first<{ owner: string | null; agent_daily_usd: number | null }>();
+      return {
+        owner: row?.owner ?? null,
+        agentDailyUsd: row?.agent_daily_usd ?? DEFAULT_AGENT_DAILY_USD,
+      };
+    },
+    async claim(raw) {
+      const email = raw.trim().toLowerCase();
+      if ((await self.instance()).owner) return null;
+      const user = await self.user(email);
+      // Taken only while nobody holds it, in one statement, so two claims cannot both win.
       const r = await db
         .prepare(
-          `SELECT email, created FROM waitlist w WHERE decision IS NULL
-             AND NOT EXISTS (SELECT 1 FROM invites i WHERE i.email = w.email)
-             AND NOT EXISTS (SELECT 1 FROM users u WHERE u.email = w.email)
-           ORDER BY created`,
+          `INSERT INTO instance (id, owner, claimed) VALUES (1, ?1, ?2)
+           ON CONFLICT (id) DO UPDATE SET owner = ?1, claimed = ?2 WHERE instance.owner IS NULL`,
         )
-        .all<WaitlistEntry>();
-      return r.results;
+        .bind(user.id, new Date().toISOString())
+        .run();
+      return r.meta.changes ? user : null;
     },
-    async decideWaitlist(email, decision) {
-      const now = new Date().toISOString();
-      const decide = db
+    async mayCreateLibraries(userId) {
+      const row = await db
         .prepare(
-          "UPDATE waitlist SET decision = ?, decided = ? WHERE email = ? AND decision IS NULL",
+          `SELECT may_create_libraries = 1
+               OR EXISTS (SELECT 1 FROM instance WHERE id = 1 AND owner = ?1) AS ok
+           FROM users WHERE id = ?1`,
         )
-        .bind(decision, now, email);
-      const [r] = await db.batch(
-        decision === "invited"
-          ? [
-              decide,
-              db
-                .prepare(
-                  "INSERT OR IGNORE INTO invites (email, created) SELECT email, ? FROM waitlist WHERE email = ? AND decision = 'invited'",
-                )
-                .bind(now, email),
-            ]
-          : [decide],
-      );
-      return (r?.meta.changes ?? 0) > 0;
+        .bind(userId)
+        .first<{ ok: number }>();
+      return (row?.ok ?? 0) === 1;
+    },
+    async setMayCreateLibraries(userId, allowed) {
+      const r = await db
+        .prepare("UPDATE users SET may_create_libraries = ?1 WHERE id = ?2")
+        .bind(allowed ? 1 : 0, userId)
+        .run();
+      return r.meta.changes > 0;
+    },
+    async setAgentDailyUsd(usd) {
+      if (usd !== null && !(Number.isInteger(usd) && usd >= 0)) {
+        throw new StoreError(400, "bad_cap", "The daily cap is whole US dollars, 0 or more.");
+      }
+      await db
+        .prepare(
+          `INSERT INTO instance (id, agent_daily_usd) VALUES (1, ?1)
+           ON CONFLICT (id) DO UPDATE SET agent_daily_usd = ?1`,
+        )
+        .bind(usd)
+        .run();
+    },
+    async instancePeople() {
+      const r = await db
+        .prepare(
+          `SELECT u.handle, u.email, u.created, u.may_create_libraries AS may,
+                  (i.owner IS NOT NULL) AS owner
+           FROM users u LEFT JOIN instance i ON i.id = 1 AND i.owner = u.id
+           WHERE u.suspended IS NULL ORDER BY u.created`,
+        )
+        .all<{ handle: string; email: string; created: string; may: number; owner: number }>();
+      return r.results.map((p) => ({
+        handle: p.handle,
+        email: p.email,
+        created: p.created,
+        owner: p.owner === 1,
+        createLibraries: p.owner === 1 || p.may === 1,
+      }));
     },
     async inviteEmail(raw) {
       const email = raw.trim().toLowerCase();
-      const now = new Date().toISOString();
-      const [added] = await db.batch([
-        db.prepare("INSERT OR IGNORE INTO invites (email, created) VALUES (?, ?)").bind(email, now),
-        db
-          .prepare(
-            "UPDATE waitlist SET decision = 'invited', decided = ? WHERE email = ? AND decision IS NULL",
-          )
-          .bind(now, email),
-      ]);
-      return { added: (added?.meta.changes ?? 0) > 0 };
+      const r = await db
+        .prepare("INSERT OR IGNORE INTO invites (email, created) VALUES (?, ?)")
+        .bind(email, new Date().toISOString())
+        .run();
+      return { added: r.meta.changes > 0 };
+    },
+    async uninviteEmail(raw) {
+      const r = await db
+        .prepare("DELETE FROM invites WHERE email = ?")
+        .bind(raw.trim().toLowerCase())
+        .run();
+      return r.meta.changes > 0;
     },
     async invited() {
       const r = await db
@@ -956,7 +981,17 @@ export function d1Accounts(db: D1Database): Accounts {
       const slug = checkSlug(slugInput);
       const title = checkLine(opts.title, "title", 120);
       const description = checkLine(opts.description, "description", 300);
-      const { libraries: max } = await limitsOf(owner.id);
+      // Every way a library is made comes through here (the app, a human: token, an app's
+      // access token, MCP create_library, consent's new library): the owner always may, an
+      // invited person only once the owner allows it (TEMPRA-244).
+      if (!(await self.mayCreateLibraries(owner.id))) {
+        throw new StoreError(
+          403,
+          "create_not_allowed",
+          "You cannot create libraries on this Tempra. Ask its owner to allow it.",
+        );
+      }
+      const max = LIMITS.libraries;
       const id = `lib_${crypto.randomUUID()}`;
       const now = new Date().toISOString();
       // The count is checked in the same statement, so two creates cannot both slip under it.
@@ -1068,7 +1103,7 @@ export function d1Accounts(db: D1Database): Accounts {
       if (!owner) throw new StoreError(404, "no_library", "No such library.");
       // A token counts against the account that minted it (a member's, on a shared library).
       const account = t.createdBy ?? owner.owner;
-      const { tokens: max } = await limitsOf(account);
+      const max = LIMITS.tokens;
       const r = await db
         .prepare(
           `INSERT INTO tokens (id, hash, library, actor, scope, prefix, expires, mcp_tiers, created_by)
@@ -1095,7 +1130,6 @@ export function d1Accounts(db: D1Database): Accounts {
       if (!r.meta.changes) throw overLimit("active tokens", max);
       return { id, secret };
     },
-    limits: limitsOf,
     async usage(userId) {
       const row = await db
         .prepare(
@@ -1196,6 +1230,14 @@ export function d1Accounts(db: D1Database): Accounts {
       ]);
     },
     async deleteUser(user) {
+      // The instance keeps its owner (TEMPRA-244): the owner's account is not deleted.
+      if ((await self.instance()).owner === user.id) {
+        throw new StoreError(
+          409,
+          "instance_owner",
+          "This account owns this Tempra, so it cannot be deleted.",
+        );
+      }
       await db.batch([
         db.prepare("DELETE FROM sessions WHERE user = ?").bind(user.id),
         db.prepare("DELETE FROM sign_in_links WHERE email = ?").bind(user.email),
@@ -1223,4 +1265,5 @@ export function d1Accounts(db: D1Database): Accounts {
       ]);
     },
   };
+  return self;
 }

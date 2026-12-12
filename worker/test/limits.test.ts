@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TokenInfo } from "../src/auth";
-import { DEFAULT_LIMITS, limitsFrom } from "../src/limits";
+import { LIMITS } from "../src/limits";
 import { ORIGIN, setup, UI } from "./harness";
 
 type S = ReturnType<typeof setup>;
@@ -17,15 +17,6 @@ function post(s: S, path: string, body: unknown) {
 const md = (body: string) => `---\ntype: Note\n---\n${body}\n`;
 
 describe("limits (v2 spec: Limits, abuse and metering)", () => {
-  test("overrides apply over the defaults; junk is ignored", () => {
-    expect(limitsFrom(null)).toEqual(DEFAULT_LIMITS);
-    expect(limitsFrom('{"libraries": 20, "tokens": -1, "x": 3}')).toEqual({
-      ...DEFAULT_LIMITS,
-      libraries: 20,
-    });
-    expect(limitsFrom("not json")).toEqual(DEFAULT_LIMITS);
-  });
-
   test("libraries per account, everywhere one can be created", async () => {
     const s = setup();
     for (let n = 2; n <= 10; n++) {
@@ -42,26 +33,24 @@ describe("limits (v2 spec: Limits, abuse and metering)", () => {
     expect(rest.status).toBe(403);
     expect(((await rest.json()) as { code: string }).code).toBe("library_limit");
 
-    // An override raises it; the account page shows both.
-    s.db.run(`UPDATE users SET limits = '{"libraries": 11}' WHERE id = 'user_1'`);
-    expect((await post(s, "/api/v1/libraries", { slug: "lib-11" })).status).toBe(201);
+    // The account page shows both; the caps are the instance's constants (TEMPRA-244).
     const account = (await (await s.app.request("/api/v1/account")).json()) as {
       usage: { libraries: number };
       limits: { libraries: number };
     };
-    expect(account.usage.libraries).toBe(11);
-    expect(account.limits.libraries).toBe(11);
+    expect(account.usage.libraries).toBe(10);
+    expect(account.limits.libraries).toBe(LIMITS.libraries);
   });
 
   test("active tokens per account; revoked ones do not count", async () => {
     const s = setup();
-    s.db.run(`UPDATE users SET limits = '{"tokens": 1}' WHERE id = 'user_1'`);
     const mint = () =>
       post(s, "/api/v1/tokens", { library: "demo", actor: "claude-code/a", scope: "write" });
-    expect((await mint()).status).toBe(201);
+    const active = (await s.accounts.tokens("user_1")).length;
+    for (let n = active; n < LIMITS.tokens; n++) expect((await mint()).status).toBe(201);
     const second = await mint();
     expect(second.status).toBe(403);
-    expect(await second.text()).toContain("limit of 1 active tokens");
+    expect(await second.text()).toContain(`limit of ${LIMITS.tokens} active tokens`);
     const id = (await s.accounts.tokens("user_1"))[0]?.id ?? "";
     await s.accounts.revokeToken(id, "user_1");
     expect((await mint()).status).toBe(201);

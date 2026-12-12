@@ -1,10 +1,13 @@
 /**
  * `bun run seed`: creates a local user (dev@localhost, handle dev), library and write token in the
  * local D1 and prints the token. Sign in to the UI as dev@localhost (DEV_SIGNIN=1 shows the link). Stands in for token management until the UI arrives (spec: Deployment, Local development).
+ * The seeded account claims the instance when nobody has (TEMPRA-244), so it is the owner; with
+ * --no-claim it does not, and the instance waits at /claim for its setup code (the gate does this).
  * With --remote it writes to the deployed D1 instead.
  *
  *   bun run seed [--slug dev] [--actor claude-code/local] [--scope write] [--prefix notes]
  *                [--email dev@localhost] [--persist-to .wrangler/state] [--remote] [--json]
+ *                [--no-claim]
  *   bun run seed --drop-actors github-actions/preview,github-actions/smoke [--remote]
  *                                         deletes the seeded account's tokens with those actors
  *
@@ -25,6 +28,8 @@ export interface SeedOptions {
   persistTo?: string;
   /** Write to the deployed D1 instead of the local one. */
   remote?: boolean;
+  /** Make the seeded account the instance's owner if it has none (default true). */
+  claim?: boolean;
 }
 
 export interface Seeded {
@@ -59,6 +64,12 @@ export async function seed(opts: SeedOptions = {}): Promise<Seeded> {
     `INSERT OR IGNORE INTO users (id, email, actor, handle, created) VALUES ('user_dev', ${q(email)}, ${q(human)}, ${q(handle)}, ${q(now)});`,
     `INSERT OR IGNORE INTO libraries (id, slug, owner, visibility, created, do_id) VALUES (${q(libraryId)}, ${q(slug)}, 'user_dev', 'private', ${q(now)}, ${q(libraryId)});`,
     `INSERT OR IGNORE INTO tokens (id, hash, library, actor, scope, prefix, created_by) VALUES (${q(`tok_${crypto.randomUUID()}`)}, ${q(hashToken(secret))}, (SELECT id FROM libraries WHERE owner = 'user_dev' AND slug = ${q(slug)}), ${q(actor)}, ${q(scope)}, ${q(opts.prefix ?? null)}, 'user_dev');`,
+    // The instance's owner, unless someone already is (TEMPRA-244).
+    ...(opts.claim === false
+      ? []
+      : [
+          `INSERT INTO instance (id, owner, claimed) VALUES (1, 'user_dev', ${q(now)}) ON CONFLICT (id) DO UPDATE SET owner = 'user_dev', claimed = ${q(now)} WHERE instance.owner IS NULL;`,
+        ]),
   ].join(" ");
   await d1Sql(sql, where(opts));
   const rows = await d1Sql(
@@ -95,6 +106,7 @@ if (import.meta.main) {
       email: { type: "string" },
       json: { type: "boolean" },
       "drop-actors": { type: "string" },
+      "no-claim": { type: "boolean" },
     },
   });
   if (values["drop-actors"] !== undefined) {
@@ -111,6 +123,7 @@ if (import.meta.main) {
     persistTo: values["persist-to"],
     remote: values.remote,
     email: values.email,
+    claim: !values["no-claim"],
   });
   if (values.json) console.log(JSON.stringify(s));
   else {

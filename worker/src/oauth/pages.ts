@@ -2,17 +2,17 @@ import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
 import { href as designHref } from "@tempra/design";
 import { markSvg } from "@tempra/design/mark";
 import type { ReachableLibrary } from "../accounts";
-import { LEGAL } from "../legal";
 
 /** Escapes text for HTML; every client-supplied string passes through here. */
 export const esc = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /**
- * The server pages' shell (sign-in, consent, errors, the email-change link): the public pages'
- * flat frame (TEMPRA-110, TEMPRA-126; TEMPRA-287's layout): a skip link, the large lockup linking
- * to tempra.dev at the window's left gutter, the page as one centred column (a field wide, or a
- * dialog wide with `wide` for consent's and the waitlist's), and terms and privacy at the
- * window's foot. From the design stylesheet alone, with no script; sent with PAGE_HEADERS (V-11).
+ * The server pages' shell (claim, sign-in, consent, errors, the email-change link): the public
+ * pages' flat frame (TEMPRA-110, TEMPRA-126; TEMPRA-287's layout): a skip link, the large lockup
+ * linking to this instance's home at the window's left gutter, and the page as one centred
+ * column (a field wide, or a dialog wide with `wide` for consent's). An instance has no terms of
+ * ours, so there is no foot (TEMPRA-244). From the design stylesheet alone, with no script; sent
+ * with PAGE_HEADERS (V-11).
  */
 /** The Tempra mark before the name (TEMPRA-279): the standard cut, at the lockup's size. */
 const WORDMARK = markSvg();
@@ -27,9 +27,8 @@ export function page(title: string, body: string, opts: { wide?: boolean } = {})
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="${designHref}"></head>
 <body class="public narrow${opts.wide ? " wide" : ""}"><a class="skip-link" href="#main">Skip to content</a>
-<header class="public-head"><a class="wordmark mark-lockup" href="${LEGAL}/">${WORDMARK}Tempra</a></header>
-<main id="main" class="public-main">${body}</main>
-<footer class="public-foot"><nav aria-label="Footer"><ul role="list"><li><a href="${LEGAL}/terms">Terms</a></li><li><a href="${LEGAL}/privacy">Privacy</a></li></ul></nav></footer></body></html>`;
+<header class="public-head"><a class="wordmark mark-lockup" href="/">${WORDMARK}Tempra</a></header>
+<main id="main" class="public-main">${body}</main></body></html>`;
 }
 
 /**
@@ -99,7 +98,13 @@ export function consentPage(opts: {
   libraries: ReachableLibrary[];
   form: ConsentForm;
   error?: { message: string; field?: ConsentField };
+  /**
+   * Whether the person may create libraries on this instance (TEMPRA-244): without it neither a
+   * new library nor "Create libraries" is offered. Absent means they may.
+   */
+  mayCreate?: boolean;
 }): string {
+  const mayCreate = opts.mayCreate ?? true;
   const { details, form } = opts;
   const name = esc(details.clientName || "An app");
   const origin = details.clientDomain
@@ -138,15 +143,19 @@ ${opts.error ? alertNotice(ERROR_ID, opts.error.message) : ""}
     ${radio("libraries", "all", form.libraries, "All your libraries", `including ones you create later${anyShared ? "; libraries shared with you only when picked" : ""}`)}
     ${radio("libraries", "selected", form.libraries, "Only these", "")}
     <div class="indent">${libChecks}</div>
-    <div class="field"><label>New library (optional)
+    ${
+      mayCreate
+        ? `<div class="field"><label>New library (optional)
     <input type="text" id="new_library" name="new_library" value="${esc(form.newLibrary)}" placeholder="team-notes" autocapitalize="off" spellcheck="false"${bad("new_library", "new_library-hint")}></label>
-    <span class="field-hint" id="new_library-hint">Connecting creates it. Leave it empty to create none.</span></div>
+    <span class="field-hint" id="new_library-hint">Connecting creates it. Leave it empty to create none.</span></div>`
+        : ""
+    }
   </fieldset>
   <fieldset>
     <legend>Access</legend>
     ${radio("access", "read", form.access, "Read only", "")}
     ${radio("access", "write", form.access, "Read and write", "")}
-    ${offersCreate(details) ? `<label class="choice"><input type="checkbox" name="create_libraries" value="on"${form.create ? " checked" : ""}${bad("create")}> Create libraries <span class="muted">owned by you; needs Read and write and All tools</span></label>` : ""}
+    ${mayCreate && offersCreate(details) ? `<label class="choice"><input type="checkbox" name="create_libraries" value="on"${form.create ? " checked" : ""}${bad("create")}> Create libraries <span class="muted">owned by you; needs Read and write and All tools</span></label>` : ""}
   </fieldset>
   <fieldset>
     <legend>Tools</legend>

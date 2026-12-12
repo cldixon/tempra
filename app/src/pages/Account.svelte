@@ -11,7 +11,7 @@
   import { useTheme } from "../theme.svelte.ts";
   import { day, localTime } from "../ui";
   import { useScrollToHash, useTitle } from "../ui.svelte.ts";
-  import { type AccountData, DONE, LEGAL, monthLines } from "./account";
+  import { type AccountData, DONE } from "./account";
   import EmailSwitch from "./EmailSwitch.svelte";
 
   /**
@@ -102,7 +102,7 @@
 {#if deleted}
   <h1>Account deleted</h1>
   <p>
-    <a href={LEGAL}>tempra.dev</a>
+    <a href="/">Tempra</a>
   </p>
 {:else}
   <h1>Account</h1>
@@ -145,16 +145,6 @@
         Libraries: {a.usage.libraries} of {a.limits.libraries}. Active tokens:
         {a.usage.tokens} of {a.limits.tokens}.
       </p>
-      {#if a.month}
-        {#each monthLines(a.month) as line (line.label)}
-          <p>{line.label}: {line.text}.</p>
-        {/each}
-        <p class="small muted">
-          Your agents' writes and requests start again on {day(a.month.resets, "UTC")}. Past the
-          writes or storage limit they can still read; past the requests limit they get no
-          answers. Tempra in your browser keeps working.
-        </p>
-      {/if}
       <h2>Appearance</h2>
       <p class="field-row">
         <span>Theme</span><ThemeChoice value={theme.current} onChange={theme.choose} />
@@ -209,9 +199,6 @@
           <Button type="submit" disabled={action.busy}>Delete account</Button>
         </p>
       </form>
-      <p>
-        <a href={`${LEGAL}/terms`}>Terms</a> · <a href={`${LEGAL}/privacy`}>Privacy</a>
-      </p>
     {/snippet}
   </Status>
 {/if}

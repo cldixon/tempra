@@ -1285,8 +1285,11 @@ describe("MCP server", () => {
 
     test("the library limit, a taken slug and bad slugs are refused", async () => {
       const s = setup();
-      s.db.run(`UPDATE users SET limits = '{"libraries": 2}' WHERE id = 'user_1'`);
       const { call } = await connectApp(s.app, creator);
+      // Eight more, so the next but one reaches the cap of 10 (LIMITS.libraries).
+      for (let n = 1; n <= 8; n++) {
+        await s.accounts.createLibrary(`more-${n}`, { id: "user_1", handle: "owner" });
+      }
       const taken = await call("create_library", { slug: "demo" });
       expect(taken.text).toContain("Error 409 slug_taken");
       for (const slug of ["Bad Slug", "owner/x", "stranger/x", "../x", "-x", "x/", ""]) {
@@ -1301,11 +1304,11 @@ describe("MCP server", () => {
       expect((await call("create_library", { slug: "second" })).isError).toBe(false);
       const over = await call("create_library", { slug: "third" });
       expect(over.text).toContain("Error 403 library_limit");
-      expect(over.text).toContain("limit of 2 libraries");
-      expect((await s.accounts.libraries("user_1")).map((l) => l.slug).sort()).toEqual([
-        "demo",
-        "second",
-      ]);
+      expect(over.text).toContain("limit of 10 libraries");
+      const slugs = (await s.accounts.libraries("user_1")).map((l) => l.slug);
+      expect(slugs).toHaveLength(10);
+      expect(slugs).toContain("second");
+      expect(slugs).not.toContain("third");
     });
   });
 });

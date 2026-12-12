@@ -114,13 +114,6 @@ export function createAdmin(
   };
 
   app.post("/invite", (c) => posted(c, (op, who, email) => op.invite(who, email)));
-  app.post("/decide", (c) =>
-    posted(c, async (op, who, email, form) => {
-      const decision = String(form.get("decision") ?? "");
-      if (decision !== "invited" && decision !== "dismissed") return "missing";
-      return op.decide(who, email, decision);
-    }),
-  );
 
   app.notFound(() => page(message("Not found", "There is nothing here."), 404));
   return app;
