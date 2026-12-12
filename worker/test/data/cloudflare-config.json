@@ -1,0 +1,801 @@
+{
+  "main:undefined": {
+    "worker": {
+      "name": "tempra",
+      "entrypoint": "src/index.ts",
+      "compatibilityDate": "2026-09-01",
+      "compatibilityFlags": ["nodejs_compat", "global_fetch_strictly_public"],
+      "observability": {
+        "enabled": true
+      },
+      "assets": {
+        "htmlHandling": "none",
+        "notFoundHandling": "none"
+      },
+      "domains": [],
+      "workersDev": false,
+      "triggers": [
+        {
+          "type": "scheduled",
+          "schedule": "30 4 * * *"
+        },
+        {
+          "type": "scheduled",
+          "schedule": "*/5 * * * *"
+        },
+        {
+          "type": "queue",
+          "name": "tempra-sweep",
+          "maxBatchSize": 10,
+          "maxRetries": 3,
+          "retryDelay": 60
+        },
+        {
+          "type": "queue",
+          "name": "tempra-agent",
+          "maxBatchSize": 1,
+          "maxBatchTimeout": 0,
+          "maxRetries": 1,
+          "retryDelay": 5
+        },
+        {
+          "type": "queue",
+          "name": "tempra-mail",
+          "maxBatchSize": 10,
+          "maxBatchTimeout": 1,
+          "maxConcurrency": 2,
+          "maxRetries": 4,
+          "retryDelay": 30
+        }
+      ],
+      "exports": {
+        "Library": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        },
+        "AccountFeeds": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        },
+        "Operator": {
+          "type": "worker"
+        }
+      },
+      "env": {
+        "LIBRARY": {
+          "type": "durable-object",
+          "worker": "tempra",
+          "exportName": "Library"
+        },
+        "ACCOUNT_FEEDS": {
+          "type": "durable-object",
+          "worker": "tempra",
+          "exportName": "AccountFeeds"
+        },
+        "DB": {
+          "type": "d1",
+          "name": "tempra-accounts",
+          "id": "60dcce9c-4a20-44db-8d49-1ee040225c4d"
+        },
+        "BLOBS": {
+          "type": "r2",
+          "name": "tempra-blobs"
+        },
+        "SWEEP_QUEUE": {
+          "type": "queue",
+          "name": "tempra-sweep"
+        },
+        "AGENT_QUEUE": {
+          "type": "queue",
+          "name": "tempra-agent"
+        },
+        "MAIL_QUEUE": {
+          "type": "queue",
+          "name": "tempra-mail"
+        },
+        "IMAGES": {
+          "type": "images"
+        },
+        "OAUTH_KV": {
+          "type": "kv",
+          "id": "9e57232de5b940e4b2319f31da509f42"
+        },
+        "EXPORT_RETENTION_DAYS": {
+          "type": "text",
+          "value": "30"
+        },
+        "SIGNUP": {
+          "type": "text",
+          "value": "invite"
+        },
+        "LIBRARY_STORAGE_MB": {
+          "type": "text",
+          "value": "100"
+        },
+        "WRITE_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "1001",
+          "simple": {
+            "limit": 60,
+            "period": 60
+          }
+        },
+        "REQUEST_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "1002",
+          "simple": {
+            "limit": 600,
+            "period": 60
+          }
+        },
+        "SESSION_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "1003",
+          "simple": {
+            "limit": 2400,
+            "period": 60
+          }
+        },
+        "USAGE": {
+          "type": "analytics-engine-dataset",
+          "name": "tempra_usage"
+        },
+        "MAIL_FROM": {
+          "type": "text",
+          "value": "noreply@mail.tempra.dev"
+        },
+        "APP_ORIGIN": {
+          "type": "text",
+          "value": "http://localhost:8787"
+        },
+        "ALIAS_HOSTS": {
+          "type": "text",
+          "value": ""
+        },
+        "REDIRECT_HOSTS": {
+          "type": "text",
+          "value": ""
+        },
+        "ADMIN_ORIGIN": {
+          "type": "text",
+          "value": ""
+        },
+        "EMAIL": {
+          "type": "send-email",
+          "allowedSenderAddresses": ["noreply@mail.tempra.dev"]
+        }
+      }
+    }
+  },
+  "render:undefined": {
+    "worker": {
+      "name": "tempra-render",
+      "entrypoint": "src/index.ts",
+      "compatibilityDate": "2026-09-01",
+      "compatibilityFlags": ["nodejs_compat", "global_fetch_strictly_public"],
+      "observability": {
+        "enabled": true
+      },
+      "domains": [],
+      "workersDev": false,
+      "exports": {
+        "Renderer": {
+          "type": "worker"
+        }
+      },
+      "env": {
+        "BLOBS": {
+          "type": "r2",
+          "name": "tempra-blobs"
+        },
+        "BROWSER": {
+          "type": "browser"
+        }
+      }
+    }
+  },
+  "main:production": {
+    "worker": {
+      "name": "tempra",
+      "entrypoint": "src/index.ts",
+      "compatibilityDate": "2026-09-01",
+      "compatibilityFlags": ["nodejs_compat", "global_fetch_strictly_public"],
+      "observability": {
+        "enabled": true
+      },
+      "assets": {
+        "htmlHandling": "none",
+        "notFoundHandling": "none"
+      },
+      "domains": ["tempra.dev", "app.tempra.dev", "www.tempra.dev"],
+      "workersDev": false,
+      "triggers": [
+        {
+          "type": "scheduled",
+          "schedule": "30 4 * * *"
+        },
+        {
+          "type": "scheduled",
+          "schedule": "*/5 * * * *"
+        },
+        {
+          "type": "queue",
+          "name": "tempra-sweep",
+          "maxBatchSize": 10,
+          "maxRetries": 3,
+          "retryDelay": 60
+        },
+        {
+          "type": "queue",
+          "name": "tempra-agent",
+          "maxBatchSize": 1,
+          "maxBatchTimeout": 0,
+          "maxRetries": 1,
+          "retryDelay": 5
+        },
+        {
+          "type": "queue",
+          "name": "tempra-mail",
+          "maxBatchSize": 10,
+          "maxBatchTimeout": 1,
+          "maxConcurrency": 2,
+          "maxRetries": 4,
+          "retryDelay": 30
+        }
+      ],
+      "exports": {
+        "Library": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        },
+        "AccountFeeds": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        },
+        "Operator": {
+          "type": "worker"
+        }
+      },
+      "env": {
+        "LIBRARY": {
+          "type": "durable-object",
+          "worker": "tempra",
+          "exportName": "Library"
+        },
+        "ACCOUNT_FEEDS": {
+          "type": "durable-object",
+          "worker": "tempra",
+          "exportName": "AccountFeeds"
+        },
+        "DB": {
+          "type": "d1",
+          "name": "tempra-accounts",
+          "id": "60dcce9c-4a20-44db-8d49-1ee040225c4d"
+        },
+        "BLOBS": {
+          "type": "r2",
+          "name": "tempra-blobs"
+        },
+        "SWEEP_QUEUE": {
+          "type": "queue",
+          "name": "tempra-sweep"
+        },
+        "AGENT_QUEUE": {
+          "type": "queue",
+          "name": "tempra-agent"
+        },
+        "MAIL_QUEUE": {
+          "type": "queue",
+          "name": "tempra-mail"
+        },
+        "IMAGES": {
+          "type": "images"
+        },
+        "OAUTH_KV": {
+          "type": "kv",
+          "id": "9e57232de5b940e4b2319f31da509f42"
+        },
+        "EXPORT_RETENTION_DAYS": {
+          "type": "text",
+          "value": "30"
+        },
+        "SIGNUP": {
+          "type": "text",
+          "value": "invite"
+        },
+        "LIBRARY_STORAGE_MB": {
+          "type": "text",
+          "value": "100"
+        },
+        "WRITE_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "1001",
+          "simple": {
+            "limit": 60,
+            "period": 60
+          }
+        },
+        "REQUEST_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "1002",
+          "simple": {
+            "limit": 600,
+            "period": 60
+          }
+        },
+        "SESSION_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "1003",
+          "simple": {
+            "limit": 2400,
+            "period": 60
+          }
+        },
+        "USAGE": {
+          "type": "analytics-engine-dataset",
+          "name": "tempra_usage"
+        },
+        "MAIL_FROM": {
+          "type": "text",
+          "value": "noreply@mail.tempra.dev"
+        },
+        "APP_ORIGIN": {
+          "type": "text",
+          "value": "https://tempra.dev"
+        },
+        "ALIAS_HOSTS": {
+          "type": "text",
+          "value": "app.tempra.dev"
+        },
+        "REDIRECT_HOSTS": {
+          "type": "text",
+          "value": "www.tempra.dev"
+        },
+        "SITE": {
+          "type": "worker",
+          "worker": "tempra-site"
+        },
+        "ADMIN_ORIGIN": {
+          "type": "text",
+          "value": "https://admin.tempra.dev"
+        },
+        "EMAIL": {
+          "type": "send-email",
+          "allowedSenderAddresses": ["noreply@mail.tempra.dev"]
+        },
+        "RENDER": {
+          "type": "worker",
+          "worker": "tempra-render",
+          "exportName": "Renderer"
+        }
+      }
+    }
+  },
+  "render:production": {
+    "worker": {
+      "name": "tempra-render",
+      "entrypoint": "src/index.ts",
+      "compatibilityDate": "2026-09-01",
+      "compatibilityFlags": ["nodejs_compat", "global_fetch_strictly_public"],
+      "observability": {
+        "enabled": true
+      },
+      "domains": [],
+      "workersDev": false,
+      "exports": {
+        "Renderer": {
+          "type": "worker"
+        }
+      },
+      "env": {
+        "BLOBS": {
+          "type": "r2",
+          "name": "tempra-blobs"
+        },
+        "BROWSER": {
+          "type": "browser"
+        }
+      }
+    }
+  },
+  "main:staging": {
+    "worker": {
+      "name": "tempra-staging",
+      "entrypoint": "src/index.ts",
+      "compatibilityDate": "2026-09-01",
+      "compatibilityFlags": ["nodejs_compat", "global_fetch_strictly_public"],
+      "observability": {
+        "enabled": true
+      },
+      "assets": {
+        "htmlHandling": "none",
+        "notFoundHandling": "none"
+      },
+      "domains": ["staging.tempra.dev"],
+      "workersDev": false,
+      "triggers": [
+        {
+          "type": "scheduled",
+          "schedule": "30 4 * * *"
+        },
+        {
+          "type": "scheduled",
+          "schedule": "*/5 * * * *"
+        },
+        {
+          "type": "queue",
+          "name": "tempra-sweep-staging",
+          "maxBatchSize": 10,
+          "maxRetries": 3,
+          "retryDelay": 60
+        },
+        {
+          "type": "queue",
+          "name": "tempra-agent-staging",
+          "maxBatchSize": 1,
+          "maxBatchTimeout": 0,
+          "maxRetries": 1,
+          "retryDelay": 5
+        },
+        {
+          "type": "queue",
+          "name": "tempra-mail-staging",
+          "maxBatchSize": 10,
+          "maxBatchTimeout": 1,
+          "maxConcurrency": 2,
+          "maxRetries": 4,
+          "retryDelay": 30
+        }
+      ],
+      "exports": {
+        "Library": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        },
+        "AccountFeeds": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        },
+        "Operator": {
+          "type": "worker"
+        }
+      },
+      "env": {
+        "LIBRARY": {
+          "type": "durable-object",
+          "worker": "tempra-staging",
+          "exportName": "Library"
+        },
+        "ACCOUNT_FEEDS": {
+          "type": "durable-object",
+          "worker": "tempra-staging",
+          "exportName": "AccountFeeds"
+        },
+        "DB": {
+          "type": "d1",
+          "name": "tempra-accounts-staging",
+          "id": "d66e1ceb-591e-419d-ba51-9cc32b87f658"
+        },
+        "BLOBS": {
+          "type": "r2",
+          "name": "tempra-blobs-staging"
+        },
+        "SWEEP_QUEUE": {
+          "type": "queue",
+          "name": "tempra-sweep-staging"
+        },
+        "AGENT_QUEUE": {
+          "type": "queue",
+          "name": "tempra-agent-staging"
+        },
+        "MAIL_QUEUE": {
+          "type": "queue",
+          "name": "tempra-mail-staging"
+        },
+        "IMAGES": {
+          "type": "images"
+        },
+        "OAUTH_KV": {
+          "type": "kv",
+          "id": "b63bffc9b65743a99783013effb89324"
+        },
+        "EXPORT_RETENTION_DAYS": {
+          "type": "text",
+          "value": "30"
+        },
+        "SIGNUP": {
+          "type": "text",
+          "value": "invite"
+        },
+        "LIBRARY_STORAGE_MB": {
+          "type": "text",
+          "value": "100"
+        },
+        "WRITE_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "2001",
+          "simple": {
+            "limit": 60,
+            "period": 60
+          }
+        },
+        "REQUEST_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "2002",
+          "simple": {
+            "limit": 600,
+            "period": 60
+          }
+        },
+        "SESSION_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "2003",
+          "simple": {
+            "limit": 2400,
+            "period": 60
+          }
+        },
+        "USAGE": {
+          "type": "analytics-engine-dataset",
+          "name": "tempra_usage_staging"
+        },
+        "MAIL_FROM": {
+          "type": "text",
+          "value": "noreply@mail.tempra.dev"
+        },
+        "APP_ORIGIN": {
+          "type": "text",
+          "value": "https://staging.tempra.dev"
+        },
+        "ALIAS_HOSTS": {
+          "type": "text",
+          "value": ""
+        },
+        "REDIRECT_HOSTS": {
+          "type": "text",
+          "value": ""
+        },
+        "SITE": {
+          "type": "worker",
+          "worker": "tempra-site"
+        },
+        "ADMIN_ORIGIN": {
+          "type": "text",
+          "value": "https://admin-staging.tempra.dev"
+        },
+        "EMAIL": {
+          "type": "send-email",
+          "allowedSenderAddresses": ["noreply@mail.tempra.dev"]
+        },
+        "RENDER": {
+          "type": "worker",
+          "worker": "tempra-render-staging",
+          "exportName": "Renderer"
+        }
+      }
+    }
+  },
+  "render:staging": {
+    "worker": {
+      "name": "tempra-render-staging",
+      "entrypoint": "src/index.ts",
+      "compatibilityDate": "2026-09-01",
+      "compatibilityFlags": ["nodejs_compat", "global_fetch_strictly_public"],
+      "observability": {
+        "enabled": true
+      },
+      "domains": [],
+      "workersDev": false,
+      "exports": {
+        "Renderer": {
+          "type": "worker"
+        }
+      },
+      "env": {
+        "BLOBS": {
+          "type": "r2",
+          "name": "tempra-blobs-staging"
+        },
+        "BROWSER": {
+          "type": "browser"
+        }
+      }
+    }
+  },
+  "main:preview": {
+    "worker": {
+      "name": "tempra-pr-7",
+      "entrypoint": "src/index.ts",
+      "compatibilityDate": "2026-09-01",
+      "compatibilityFlags": ["nodejs_compat", "global_fetch_strictly_public"],
+      "observability": {
+        "enabled": true
+      },
+      "assets": {
+        "htmlHandling": "none",
+        "notFoundHandling": "none"
+      },
+      "domains": ["pr-7.tempra.dev"],
+      "workersDev": false,
+      "triggers": [
+        {
+          "type": "queue",
+          "name": "tempra-sweep-pr-7",
+          "maxBatchSize": 10,
+          "maxRetries": 3,
+          "retryDelay": 60
+        },
+        {
+          "type": "queue",
+          "name": "tempra-agent-pr-7",
+          "maxBatchSize": 1,
+          "maxBatchTimeout": 0,
+          "maxRetries": 1,
+          "retryDelay": 5
+        },
+        {
+          "type": "queue",
+          "name": "tempra-mail-pr-7",
+          "maxBatchSize": 10,
+          "maxBatchTimeout": 1,
+          "maxConcurrency": 2,
+          "maxRetries": 4,
+          "retryDelay": 30
+        }
+      ],
+      "exports": {
+        "Library": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        },
+        "AccountFeeds": {
+          "type": "durable-object",
+          "storage": "sqlite"
+        },
+        "Operator": {
+          "type": "worker"
+        }
+      },
+      "env": {
+        "LIBRARY": {
+          "type": "durable-object",
+          "worker": "tempra-pr-7",
+          "exportName": "Library"
+        },
+        "ACCOUNT_FEEDS": {
+          "type": "durable-object",
+          "worker": "tempra-pr-7",
+          "exportName": "AccountFeeds"
+        },
+        "DB": {
+          "type": "d1",
+          "name": "tempra-accounts-pr-7",
+          "id": "d1-id"
+        },
+        "BLOBS": {
+          "type": "r2",
+          "name": "tempra-blobs-pr-7"
+        },
+        "SWEEP_QUEUE": {
+          "type": "queue",
+          "name": "tempra-sweep-pr-7"
+        },
+        "AGENT_QUEUE": {
+          "type": "queue",
+          "name": "tempra-agent-pr-7"
+        },
+        "MAIL_QUEUE": {
+          "type": "queue",
+          "name": "tempra-mail-pr-7"
+        },
+        "IMAGES": {
+          "type": "images"
+        },
+        "OAUTH_KV": {
+          "type": "kv",
+          "id": "kv-id"
+        },
+        "EXPORT_RETENTION_DAYS": {
+          "type": "text",
+          "value": "30"
+        },
+        "SIGNUP": {
+          "type": "text",
+          "value": "invite"
+        },
+        "LIBRARY_STORAGE_MB": {
+          "type": "text",
+          "value": "100"
+        },
+        "WRITE_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "3001",
+          "simple": {
+            "limit": 60,
+            "period": 60
+          }
+        },
+        "REQUEST_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "3002",
+          "simple": {
+            "limit": 600,
+            "period": 60
+          }
+        },
+        "SESSION_LIMITER": {
+          "type": "rate-limit",
+          "namespace": "3003",
+          "simple": {
+            "limit": 2400,
+            "period": 60
+          }
+        },
+        "USAGE": {
+          "type": "analytics-engine-dataset",
+          "name": "tempra_usage_preview"
+        },
+        "MAIL_FROM": {
+          "type": "text",
+          "value": "noreply@mail.tempra.dev"
+        },
+        "APP_ORIGIN": {
+          "type": "text",
+          "value": "https://pr-7.tempra.dev"
+        },
+        "ALIAS_HOSTS": {
+          "type": "text",
+          "value": ""
+        },
+        "REDIRECT_HOSTS": {
+          "type": "text",
+          "value": ""
+        },
+        "SITE": {
+          "type": "worker",
+          "worker": "tempra-site"
+        },
+        "ADMIN_ORIGIN": {
+          "type": "text",
+          "value": ""
+        },
+        "EMAIL": {
+          "type": "send-email",
+          "allowedSenderAddresses": ["noreply@mail.tempra.dev"]
+        },
+        "RENDER": {
+          "type": "worker",
+          "worker": "tempra-render-pr-7",
+          "exportName": "Renderer"
+        }
+      }
+    }
+  },
+  "render:preview": {
+    "worker": {
+      "name": "tempra-render-pr-7",
+      "entrypoint": "src/index.ts",
+      "compatibilityDate": "2026-09-01",
+      "compatibilityFlags": ["nodejs_compat", "global_fetch_strictly_public"],
+      "observability": {
+        "enabled": true
+      },
+      "domains": [],
+      "workersDev": false,
+      "exports": {
+        "Renderer": {
+          "type": "worker"
+        }
+      },
+      "env": {
+        "BLOBS": {
+          "type": "r2",
+          "name": "tempra-blobs-pr-7"
+        },
+        "BROWSER": {
+          "type": "browser"
+        }
+      }
+    }
+  }
+}

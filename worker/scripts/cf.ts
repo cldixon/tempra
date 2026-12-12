@@ -56,7 +56,7 @@ export async function ensureQueues(): Promise<void> {
 export async function ensureReadReplication(): Promise<void> {
   const want = deploymentFor(MODE).readReplication;
   if (!want) return;
-  const db = accountsDb();
+  const db = await resolveAccountsDb();
   const info = JSON.parse(await cf(["d1", "get", db.id])) as {
     read_replication?: { mode?: string };
   };
@@ -281,6 +281,102 @@ export function accountsDb(): { name: string; id: string } {
   return { name: db.name, id: db.id };
 }
 
+// ------------------------------------------------------------------ resources by name
+//
+// An instance names its resources after its Worker and gives no ids (config.ts). cf deploy
+// provisions bindings itself: a D1 database, an R2 bucket or a Queue given by name is connected
+// if one of that name exists and created if not; a KV binding has no name in cf, so one with no
+// id is inherited from the Worker's last deploy or else created as `<worker>-oauth-kv`. But cf's
+// resource commands take ids, and migrations run before the deploy, so scripts find or make the
+// same resources by name here. Each is safe to repeat.
+
+/** A D1 database's id by its name, or null. */
+export async function d1Id(name: string): Promise<string | null> {
+  const list = JSON.parse(await cf(["d1", "list", "--name", name])) as {
+    uuid: string;
+    name: string;
+  }[];
+  return list.find((d) => d.name === name)?.uuid ?? null;
+}
+
+/** A D1 database's id by name, creating the database when there is none. */
+export async function findOrCreateD1(name: string): Promise<string> {
+  const found = await d1Id(name);
+  if (found) return found;
+  console.log(`Creating D1 ${name}`);
+  await cf(["d1", "create", "--name", name]);
+  const made = await d1Id(name);
+  if (!made) throw new Error(`Created D1 ${name}, but cannot find it.`);
+  return made;
+}
+
+/** Every KV namespace, a page at a time. */
+export async function kvNamespaces(): Promise<{ id: string; title: string }[]> {
+  const all: { id: string; title: string }[] = [];
+  for (let page = 1; ; page++) {
+    const batch = JSON.parse(
+      await cf(["kv", "namespaces", "list", "--per-page", "100", "--page", String(page)]),
+    ) as { id: string; title: string }[];
+    all.push(...batch);
+    if (batch.length < 100) return all;
+  }
+}
+
+/** A KV namespace's id by its title, or null. */
+export async function kvId(title: string): Promise<string | null> {
+  return (await kvNamespaces()).find((n) => n.title === title)?.id ?? null;
+}
+
+/**
+ * A KV namespace's id by title, creating it when there is none. For an instance's OAUTH_KV the
+ * title is `kvTitle(worker)`, the one cf gives the namespace it provisions, so either finds the
+ * other's.
+ */
+export async function findOrCreateKv(title: string): Promise<string> {
+  const found = await kvId(title);
+  if (found) return found;
+  console.log(`Creating KV ${title}`);
+  await cf(["kv", "namespaces", "create", "--title", title]);
+  const made = await kvId(title);
+  if (!made) throw new Error(`Created KV ${title}, but cannot find it.`);
+  return made;
+}
+
+/** The title cf gives a KV namespace it provisions for a binding with no id. */
+export function kvTitle(worker: string, binding = "OAUTH_KV"): string {
+  return `${worker}-${binding.toLowerCase().replaceAll("_", "-")}`;
+}
+
+/** Every R2 bucket's name. */
+export async function buckets(): Promise<string[]> {
+  const r = JSON.parse(await cf(["r2", "buckets", "list"])) as { buckets?: { name: string }[] };
+  return (r.buckets ?? []).map((b) => b.name);
+}
+
+/** Creates an R2 bucket unless it exists. */
+export async function findOrCreateBucket(name: string): Promise<void> {
+  if ((await buckets()).includes(name)) return;
+  console.log(`Creating R2 ${name}`);
+  try {
+    await cf(["r2", "buckets", "create", "--name", name]);
+  } catch (e) {
+    // A listing that missed it, or another run: Cloudflare says it is ours already.
+    if (!/already exists, and you own it/i.test(String(e))) throw e;
+  }
+}
+
+/**
+ * The account database with its id: the config's, or for a database bound by name alone (an
+ * instance), the id of the one of that name, created if missing. `bun run deploy` migrates it.
+ */
+export async function resolveAccountsDb(): Promise<{ name: string; id: string }> {
+  const db = worker?.env?.DB as { type?: string; name?: string; id?: string } | undefined;
+  if (db?.type !== "d1" || !db.name) {
+    throw new Error("cloudflare.config.ts must bind DB to a D1 database with a name.");
+  }
+  return { name: db.name, id: db.id || (await findOrCreateD1(db.name)) };
+}
+
 export interface CfOptions {
   /** Run against local dev state instead of the account. */
   local?: boolean;
@@ -395,9 +491,12 @@ export async function cf(args: string[], opts: CfOptions = {}): Promise<string> 
   }
 }
 
-/** Applies D1 migrations (./migrations) to the account database, locally or remotely. */
-export function applyMigrations(opts: CfOptions = {}): Promise<string> {
-  return cf(["d1", "migrations", "apply", accountsDb().id, "--dir", "migrations"], opts);
+/**
+ * Applies D1 migrations (./migrations) to the account database, locally or remotely; to the
+ * database `id` when given (`resolveAccountsDb`'s, for one bound by name).
+ */
+export function applyMigrations(opts: CfOptions = {}, id = accountsDb().id): Promise<string> {
+  return cf(["d1", "migrations", "apply", id, "--dir", "migrations"], opts);
 }
 
 /** Runs SQL against a D1 database by id; returns the columns and rows of the last statement. */

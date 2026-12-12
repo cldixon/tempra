@@ -62,55 +62,22 @@ process.env.TEMPRA_MODE = "preview";
 process.env.TEMPRA_PR = values.pr ?? "1";
 process.env.TEMPRA_PREVIEW_D1_ID ??= "unresolved";
 process.env.TEMPRA_PREVIEW_KV_ID ??= "unresolved";
-const { cf, WORKER_DIR } = await import("./cf");
+const {
+  buckets,
+  cf,
+  d1Id,
+  findOrCreateBucket,
+  findOrCreateD1,
+  findOrCreateKv,
+  kvId,
+  kvNamespaces,
+  WORKER_DIR,
+} = await import("./cf");
 
 const json = async <T>(args: string[]): Promise<T> => JSON.parse(await cf(args)) as T;
 
 // ------------------------------------------------------------------ finding resources by name
-
-async function d1Id(name: string): Promise<string | null> {
-  const list = await json<{ uuid: string; name: string }[]>(["d1", "list", "--name", name]);
-  return list.find((d) => d.name === name)?.uuid ?? null;
-}
-
-async function kvNamespaces(): Promise<{ id: string; title: string }[]> {
-  const all: { id: string; title: string }[] = [];
-  for (let page = 1; ; page++) {
-    const batch = await json<{ id: string; title: string }[]>([
-      "kv",
-      "namespaces",
-      "list",
-      "--per-page",
-      "100",
-      "--page",
-      String(page),
-    ]);
-    all.push(...batch);
-    if (batch.length < 100) return all;
-  }
-}
-
-async function kvId(title: string): Promise<string | null> {
-  return (await kvNamespaces()).find((n) => n.title === title)?.id ?? null;
-}
-
-/**
- * A create that Cloudflare answers with "already exists, and you own it" (a listing that missed
- * it, or another run for the same PR) found what `up` wanted: carry on.
- */
-async function alreadyOurs(create: Promise<unknown>): Promise<void> {
-  try {
-    await create;
-  } catch (e) {
-    if (!/already exists, and you own it/i.test(String(e))) throw e;
-    console.log("  (it already exists)");
-  }
-}
-
-async function buckets(): Promise<string[]> {
-  const r = await json<{ buckets?: { name: string }[] }>(["r2", "buckets", "list"]);
-  return (r.buckets ?? []).map((b) => b.name);
-}
+// D1, KV and R2 by name: the helpers in cf.ts, which instances' deploys share.
 
 async function queues(): Promise<{ queue_id: string; queue_name: string }[]> {
   return json<{ queue_id: string; queue_name: string }[]>(["queues", "list"]);
@@ -166,24 +133,9 @@ async function up(
   const names = previewDeployment(pr);
   const url = `https://${names.host}`;
 
-  let d1 = await d1Id(names.d1.name);
-  if (!d1) {
-    console.log(`Creating D1 ${names.d1.name}`);
-    await cf(["d1", "create", "--name", names.d1.name]);
-    d1 = await d1Id(names.d1.name);
-  }
-  if (!(await buckets()).includes(names.r2)) {
-    console.log(`Creating R2 ${names.r2}`);
-    await alreadyOurs(cf(["r2", "buckets", "create", "--name", names.r2]));
-  }
-  const kvTitle = `tempra-oauth-pr-${pr}`;
-  let kv = await kvId(kvTitle);
-  if (!kv) {
-    console.log(`Creating KV ${kvTitle}`);
-    await cf(["kv", "namespaces", "create", "--title", kvTitle]);
-    kv = await kvId(kvTitle);
-  }
-  if (!d1 || !kv) throw new Error(`Could not create or find the D1 or KV for PR ${pr}.`);
+  const d1 = await findOrCreateD1(names.d1.name);
+  await findOrCreateBucket(names.r2);
+  const kv = await findOrCreateKv(`tempra-oauth-pr-${pr}`);
   // The blob sweep's queue (TEMPRA-81), the managed agent's (TEMPRA-222) and outgoing mail's
   // (TEMPRA-89): the Worker consumes them, so they must exist before the deploy.
   for (const name of [names.queue, names.agentQueue, names.mailQueue]) {
