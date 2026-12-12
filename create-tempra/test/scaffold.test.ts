@@ -98,18 +98,18 @@ describe("questions", () => {
       signin: "access",
       render: false,
     });
-    expect(a.asked).toHaveLength(3);
+    expect(a.asked).toHaveLength(2);
     expect(a.asked.join("\n")).not.toMatch(/render/i);
   });
 
   test("a wrong answer is asked again", () => {
-    const a = answering("Bad Name", "acme", "not a domain", "Docs.Acme.dev", "sms", "email");
+    const a = answering("Bad Name", "acme", "not a domain", "Docs.Acme.dev");
     expect(askSettings(a.ask)).toMatchObject({
       worker: "acme",
       domain: "docs.acme.dev",
-      signin: "email",
+      signin: "access",
     });
-    expect(a.asked).toHaveLength(6);
+    expect(a.asked).toHaveLength(4);
   });
 
   test('"-" removes a domain that was set', () => {

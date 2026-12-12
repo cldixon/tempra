@@ -269,7 +269,7 @@ export async function deploy(ctx: Ctx, args: string[]): Promise<number> {
   if (!dryRun) {
     await migrate(ctx, d);
     // A Worker that binds a missing Queue fails to deploy.
-    await ensureQueuesNamed([d.queue, d.agentQueue, d.mailQueue], ctx.cf);
+    await ensureQueuesNamed([d.queue, d.agentQueue, ...(d.mailFrom ? [d.mailQueue] : [])], ctx.cf);
   }
   const { code } = await cfDeploy(ctx, args);
   if (code !== 0 || dryRun) return code;
@@ -307,7 +307,7 @@ export async function setup(ctx: Ctx, args: string[]): Promise<void> {
   ctx.log(`Setting up ${d.name}`);
   await migrate(ctx, d);
   await findOrCreateBucket(d.r2, ctx.cf);
-  await ensureQueuesNamed([d.queue, d.agentQueue, d.mailQueue], ctx.cf);
+  await ensureQueuesNamed([d.queue, d.agentQueue, ...(d.mailFrom ? [d.mailQueue] : [])], ctx.cf);
 
   const before = await secretNames(ctx, d.name);
   const { code, output } = await cfDeploy(ctx, args);

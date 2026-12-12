@@ -202,7 +202,6 @@ describe("deploy", () => {
     expect(calls(h, "queues create").map((c) => c.at(-1))).toEqual([
       "acme-docs-sweep",
       "acme-docs-agent",
-      "acme-docs-mail",
     ]);
     expect(h.runs).toEqual([["bunx", "cf", "deploy", "--message", "v1"]]);
     // The migrations come before the deploy: a new Worker must find its tables.

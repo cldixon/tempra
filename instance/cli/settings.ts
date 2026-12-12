@@ -55,12 +55,9 @@ export function askSettings(ask: Ask, current: Partial<TempraFile> = {}): Tempra
     (a) => (a === "-" ? null : domainProblem(a.toLowerCase())),
   ).toLowerCase();
   const domain = domainAnswer === "-" ? "" : domainAnswer;
-  const signin = askUntil(
-    ask,
-    `Sign-in: "access" (Cloudflare Access mails a one-time PIN; no mail setup) or "email" (links mailed by the instance; needs a sending domain) [${current.signin ?? "access"}]:`,
-    current.signin ?? "access",
-    (a) => (a === "access" || a === "email" ? null : 'Answer "access" or "email".'),
-  ) as Signin;
+  // Sign-in is Cloudflare Access. Email links need a sending address an instance's file cannot
+  // set yet, so "email" is not offered; a file that already says it keeps it.
+  const signin: Signin = current.signin ?? "access";
   return {
     ...current,
     worker,
