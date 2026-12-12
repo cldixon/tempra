@@ -1,6 +1,8 @@
 import { type Doc, parseMarkdown } from "@tempra/editor/doc";
 import { type Context, Hono } from "hono";
 import { routePath } from "hono/route";
+import type { KeySource } from "./access"; // TEMPRA-246
+import { registerAccessSignIn } from "./access-signin"; // TEMPRA-246
 import { registerAccountApi } from "./account-api";
 import {
   type Accounts,
@@ -96,6 +98,8 @@ export interface Deps extends UsageDeps {
   accounts: Accounts;
   /** Magic links and browser sessions (v2 spec: Accounts and sign-in). */
   sessions: Sessions;
+  /** TEMPRA-246: Access's signing keys; the team's, fetched and cached, unless set (tests). */
+  accessKeys?: KeySource;
   /**
    * The isolate's auth cache (authcache.ts, TEMPRA-84), which `sessions`, `authenticate` and
    * `accounts` share in a deployment; absent, every request asks D1.
@@ -1672,6 +1676,8 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
 
   // /mcp itself is served by the OAuth provider (worker.ts), which checks tokens first.
   registerLegalRoutes(app, deps);
+  // TEMPRA-246: Access sign-in, before email sign-in, whose pages it takes over in access mode.
+  registerAccessSignIn(app, deps);
   registerSignInRoutes(app, deps);
   registerWaitlistRoutes(app, deps);
   registerAppRoutes(app, deps);
