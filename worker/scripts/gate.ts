@@ -5129,18 +5129,23 @@ async function managedAgent(owner: string, slug: string, token: string): Promise
 }
 
 /**
- * An empty page for a panel's host, at a URL of its own, answered here and never by cf dev. Not `setContent` on about:blank: Chrome
- * 158 dies there when a sandboxed srcdoc iframe is added (site_instance_impl.cc, "Check failed:
- * has_site_"), which the host does.
+ * An empty page for a panel's host, served from loopback by a server of its own (another origin
+ * than cf dev's). Not `setContent` on about:blank: Chrome 158 dies there when a sandboxed srcdoc
+ * iframe is added (site_instance_impl.cc, "Check failed: has_site_"), which the host does. And
+ * not a routed URL: a page Playwright answers has no loopback address, so Chrome refuses the
+ * panel's requests to 127.0.0.1 (local network access).
  */
+let hostServer: ReturnType<typeof Bun.serve> | null = null;
 async function openHostPage(page: import("playwright-core").Page) {
-  // On loopback under another name: a host on the public web may not load from 127.0.0.1
-  // (Chrome's local network access), and the panel loads the app's scripts and fonts from there.
-  const url = `http://localhost:${port}/_gate/panel-host`;
-  await page.route(url, (r) =>
-    r.fulfill({ contentType: "text/html", body: "<!doctype html><html><body></body></html>" }),
-  );
-  await page.goto(url);
+  hostServer ??= Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () =>
+      new Response("<!doctype html><html><body></body></html>", {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }),
+  });
+  await page.goto(`http://localhost:${hostServer.port}/`);
 }
 
 /**
