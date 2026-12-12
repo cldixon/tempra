@@ -134,10 +134,24 @@ try {
     throw new Error(`${url}/healthz never answered 200: ${last}`);
   });
 
-  await step("the app's shell is served", async () => {
-    const r = await fetch(url);
-    const html = await r.text();
-    expect(r.ok && html.includes("<script"), `GET / gave ${r.status} without the app`);
+  // Signed out, the root leads to sign-in: followed by hand, it ends on a page of the instance
+  // or at Cloudflare Access, never at an error.
+  await step("the root leads a signed-out visitor to sign-in", async () => {
+    let at = url;
+    for (let hop = 0; hop < 6; hop++) {
+      const r = await fetch(at, { redirect: "manual" });
+      if (r.status >= 300 && r.status < 400) {
+        const to = new URL(r.headers.get("location") ?? "", at);
+        if (to.hostname.endsWith(".cloudflareaccess.com")) return;
+        expect(to.origin === new URL(url).origin, `${at} redirects off the instance, to ${to}`);
+        at = to.toString();
+        continue;
+      }
+      const html = await r.text();
+      expect(r.ok && html.includes("<html"), `${at} gave ${r.status} without a page`);
+      return;
+    }
+    throw new Error(`${url} redirects without end`);
   });
 
   await step("sign-in is behind Cloudflare Access", async () => {
