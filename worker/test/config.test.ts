@@ -320,14 +320,20 @@ describe("an instance from tempra.config.json", () => {
     expect(w.env.BLOBS).toMatchObject({ name: "acme-docs-blobs" });
     expect(w.env.SWEEP_QUEUE).toMatchObject({ name: "acme-docs-sweep" });
     expect(w.env.AGENT_QUEUE).toMatchObject({ name: "acme-docs-agent" });
-    expect(w.env.MAIL_QUEUE).toMatchObject({ name: "acme-docs-mail" });
+    // No mail sender: no MAIL_QUEUE, its consumer or the 5-minute cron (TEMPRA-245).
+    expect(w.env.MAIL_QUEUE).toBeUndefined();
     expect(w.triggers.filter((t) => t.type === "queue").map((t) => t.name)).toEqual([
       "acme-docs-sweep",
       "acme-docs-agent",
-      "acme-docs-mail",
     ]);
+    expect(
+      w.triggers
+        .filter((t) => t.type === "scheduled")
+        .map((t) => (t as { schedule?: string }).schedule),
+    ).toEqual(["30 4 * * *"]);
     expect(w.env.USAGE).toMatchObject({ name: "acme_docs_usage" });
-    expect(w.env.RENDER).toMatchObject({ worker: "acme-docs-render", exportName: "Renderer" });
+    // No `render: true`: no render Worker (TEMPRA-245).
+    expect(w.env.RENDER).toBeUndefined();
     expect(w.env.LIBRARY).toMatchObject({ worker: "acme-docs" });
     // Nothing of the operator's: no site, portal, mail sender, aliases or origin it cannot know.
     expect(w.env.EMAIL).toBeUndefined();
@@ -338,6 +344,21 @@ describe("an instance from tempra.config.json", () => {
     expect(w.env.WRITE_LIMITER).toMatchObject({ namespace: ns.write });
     expect(w.env.REQUEST_LIMITER).toMatchObject({ namespace: ns.request });
     expect(w.env.SESSION_LIMITER).toMatchObject({ namespace: ns.session });
+  });
+
+  test("render and a mail sender bind RENDER, EMAIL, MAIL_QUEUE and the 5-minute cron", async () => {
+    const w = await build({ worker: "acme-docs", render: true, mailFrom: "docs@acme.example" });
+    expect(w.env.RENDER).toMatchObject({ worker: "acme-docs-render", exportName: "Renderer" });
+    expect(w.env.EMAIL).toBeDefined();
+    expect(w.env.MAIL_QUEUE).toMatchObject({ name: "acme-docs-mail" });
+    expect(w.triggers.filter((t) => t.type === "queue").map((t) => t.name)).toContain(
+      "acme-docs-mail",
+    );
+    expect(
+      w.triggers
+        .filter((t) => t.type === "scheduled")
+        .map((t) => (t as { schedule?: string }).schedule),
+    ).toEqual(["30 4 * * *", "*/5 * * * *"]);
   });
 
   test("a domain: attached, workers.dev off, the origin from it", async () => {
