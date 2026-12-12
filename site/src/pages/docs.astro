@@ -14,8 +14,10 @@ const sections = [
   { id: "sign-in", title: "Sign in" },
   { id: "invite-people", title: "Invite people" },
   { id: "connect-an-agent", title: "Connect an agent" },
+  { id: "send-mail", title: "Send mail" },
   { id: "update", title: "Update" },
   { id: "deploy-on-push", title: "Deploy on push" },
+  { id: "look-after-it", title: "Look after it" },
   { id: "how-it-works", title: "How it works" },
 ];
 
@@ -104,9 +106,24 @@ const CLAUDE_CODE = `claude mcp add --transport http tempra https://<your-host>/
     <code>bun run secrets set ANTHROPIC_API_KEY</code>.
   </p>
 
+  <h2 id="send-mail">Send mail</h2>
+  <p>
+    An instance sends no mail until you turn it on; invitations work without it, since the person
+    simply signs in. With a domain on the instance:
+  </p>
+  <pre><code>bun run mail setup</code></pre>
+  <p>
+    That onboards a <code>mail.</code> subdomain of your domain for Cloudflare Email Sending, adds
+    its DNS records and deploys. The instance then mails invitations and notifications.
+    <code>--dry-run</code> only says what it would do; <code>bun run mail off</code> stops it.
+  </p>
+
   <h2 id="update">Update</h2>
-  <pre><code>bun add @tempra/instance@latest && bun run deploy</code></pre>
-  <p>The deploy applies the database migrations the new version ships.</p>
+  <pre><code>bun run update</code></pre>
+  <p>
+    That moves the folder to the latest <code>@tempra/instance</code> and deploys, which applies
+    the database migrations the new version ships.
+  </p>
 
   <h2 id="deploy-on-push">Deploy on push</h2>
   <p>
@@ -119,6 +136,19 @@ const CLAUDE_CODE = `claude mcp add --transport http tempra https://<your-host>/
     That opens Cloudflare's token page with exactly the permissions a deploy needs, reads the
     token without showing it, and sets both secrets with <code>gh</code>.
   </p>
+
+  <h2 id="look-after-it">Look after it</h2>
+  <ul>
+    <li>
+      <code>bun run status</code>: what exists in your account, the URL, the version deployed, the
+      owner, and whether sign-in and mail are on. It changes nothing.
+    </li>
+    <li><code>bun run logs</code>: the Worker's live logs.</li>
+    <li>
+      <code>bun run destroy</code>: deletes the instance and everything in it from Cloudflare. It
+      lists what it will delete and asks you to type the Worker's name first.
+    </li>
+  </ul>
 
   <h2 id="how-it-works">How it works</h2>
   <p>
