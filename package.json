@@ -9,7 +9,9 @@
     "design",
     "editor",
     "app",
-    "admin"
+    "admin",
+    "instance",
+    "create-tempra"
   ],
   "scripts": {
     "postinstall": "bun run --filter @tempra/app build",
