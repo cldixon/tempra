@@ -78,7 +78,7 @@
     },
     "instance": {
       "name": "@tempra/instance",
-      "version": "0.3.0",
+      "version": "0.2.0",
       "devDependencies": {
         "@types/bun": "^1.4.2",
         "typescript": "^7.0.2",
