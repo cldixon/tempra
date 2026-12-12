@@ -83,8 +83,8 @@ bun run check   # lint, typecheck and tests
 ```
 
 `CLAUDE.md` has the commands and the rules that keep the build green. The design lives in the
-Tempra library `cl_dixon/tempra-dev`. A version tag (`v0.2.0`, matching `instance/package.json`)
-publishes `@tempra/instance` and `create-tempra` (`.github/workflows/release.yml`).
+Tempra library `cl_dixon/tempra-dev`. A new version in `instance/package.json`, pushed to `main`, publishes `@tempra/instance` and
+`create-tempra` and tags it (`.github/workflows/release.yml`).
 
 `fixtures/` holds Google's sample OKF bundles (Apache 2.0), vendored for the round-trip tests.
 

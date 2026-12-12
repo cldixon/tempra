@@ -1,11 +1,19 @@
 name: Release
 
-# Push a tag matching instance/package.json's version (e.g. v0.1.0) to release @tempra/instance
-# and create-tempra (TEMPRA-316; tempra-dev: service/instances.md, Release). Owners' instance
-# folders depend on them; nothing here deploys anything.
+# Releases @tempra/instance and create-tempra (TEMPRA-316; tempra-dev: service/instances.md,
+# Release). A release is a change to the version in instance/package.json: on a push to a release
+# branch, a version npm does not have yet is checked, packed, published and tagged (vX.Y.Z, with a
+# GitHub release). A version already on npm does nothing. Pushing the tag by hand still works.
+# Owners' instance folders depend on the packages; nothing here deploys anything.
 on:
   push:
+    # The second branch holds the self-hosted checkpoint until it merges into main.
+    branches: [main, claude/charming-clarke-6p5fbz]
     tags: ["v*"]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write # the GitHub release
@@ -21,45 +29,79 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # What to release: the version, and which of the two packages npm lacks at that version.
+      - name: Version
+        id: v
+        run: |
+          version="$(jq -r .version instance/package.json)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME doesn't match instance/package.json (v$version)"
+            exit 1
+          fi
+          has() { curl -fsS -o /dev/null "https://registry.npmjs.org/$1/$version"; }
+          instance=publish; create=publish
+          if has @tempra%2finstance; then instance=skip; fi
+          if has create-tempra; then create=skip; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "instance=$instance" >> "$GITHUB_OUTPUT"
+          echo "create=$create" >> "$GITHUB_OUTPUT"
+          if [ "$instance$create" = skipskip ]; then
+            echo "::notice::$version is already on npm: nothing to release."
+          else
+            echo "release=yes" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: oven-sh/setup-bun@v2
+        if: steps.v.outputs.release == 'yes'
         with:
           bun-version-file: package.json
 
       # Only to publish: npm trusted publishing needs the npm CLI, 11.5.1 or later.
       - uses: actions/setup-node@v5
+        if: steps.v.outputs.release == 'yes'
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm install -g npm@latest
+        if: steps.v.outputs.release == 'yes'
 
       - run: bun install --frozen-lockfile
-
-      - name: Check the tag matches the version
-        run: |
-          version="v$(jq -r .version instance/package.json)"
-          if [ "$version" != "$GITHUB_REF_NAME" ]; then
-            echo "Tag $GITHUB_REF_NAME doesn't match instance/package.json ($version)"
-            exit 1
-          fi
+        if: steps.v.outputs.release == 'yes'
 
       - run: bun run check
+        if: steps.v.outputs.release == 'yes'
 
       - name: Pack
+        if: steps.v.outputs.release == 'yes'
         run: bun run --cwd instance pack
 
       # The packed packages as an owner meets them: a folder made by create-tempra, installing
       # @tempra/instance from the tarball, builds and validates with `deploy --dry-run`.
       - name: Smoke
+        if: steps.v.outputs.release == 'yes'
         run: bun run --cwd instance smoke
 
       # npm trusted publishing: no token. Each package on npmjs.com trusts this workflow
       # (cldixon/tempra, release.yml), and npm adds provenance.
       - name: Publish to npm
+        if: steps.v.outputs.release == 'yes'
         run: |
-          npm publish instance/dist/tempra-instance-*.tgz --access public
-          npm publish instance/dist/create-tempra-*.tgz --access public
+          if [ "${{ steps.v.outputs.instance }}" = publish ]; then
+            npm publish instance/dist/tempra-instance-*.tgz --access public
+          fi
+          if [ "${{ steps.v.outputs.create }}" = publish ]; then
+            npm publish instance/dist/create-tempra-*.tgz --access public
+          fi
 
+      # Makes the tag too when a branch push released it. A release that is already there is left.
       - name: GitHub release
+        if: steps.v.outputs.release == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" instance/dist/*.tgz --generate-notes
+          TAG: v${{ steps.v.outputs.version }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "The release $TAG exists."
+          else
+            gh release create "$TAG" instance/dist/*.tgz --target "$GITHUB_SHA" --generate-notes
+          fi
