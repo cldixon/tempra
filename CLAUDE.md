@@ -42,7 +42,7 @@ Read the pages a change touches before starting. When implementation shows a pag
 | `cd site && bun run dev` | The landing page locally; `bun run check`, `bun test`, `bun run build` there too |
 | `cd instance && bun run pack` | Build `@tempra/instance` and `create-tempra` and pack them into `instance/dist/` (`--out <dir>` for elsewhere) |
 | `cd instance && bun run smoke` | Pack, make a folder with the packed `create-tempra`, install the tarball there and run `deploy --dry-run` |
-| `cd instance && bun run e2e` | A real instance in the Cloudflare account: the packed `create-tempra` sets up and deploys `tempra-e2e-<random>`, the test uses it, sets it up again and destroys it. CI runs it while the variable `E2E` is `on` |
+| `cd instance && bun run e2e` | A real instance in the Cloudflare account: the packed `create-tempra` sets up and deploys `tempra-e2e-<random>`, the test uses it, sets it up again and destroys it. CI runs it on every PR and before a release |
 
 ## Layout
 ```
