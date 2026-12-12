@@ -43,10 +43,16 @@ describe("admit: who may come in for a verified email (TEMPRA-246)", () => {
         if (!accounts.includes(e)) made.push(e);
         return person(e);
       },
-      session: async (u) => `secret-${u.id}`,
+      active: async (u) => !suspended.includes(u.email),
+      session: async (u) => {
+        sessions.push(u.email);
+        return `secret-${u.id}`;
+      },
     };
-    return { d, made };
+    return { d, made, sessions };
   }
+  let suspended: string[] = [];
+  const sessions: string[] = [];
 
   test("an account is signed in, an invited email made and signed in, anyone else refused", async () => {
     const { d, made } = door(["a@x.y"], ["b@x.y"]);
@@ -54,6 +60,70 @@ describe("admit: who may come in for a verified email (TEMPRA-246)", () => {
     expect(await admit("b@x.y", d)).toMatchObject({ ok: true });
     expect(await admit("c@x.y", d)).toEqual({ ok: false, why: "not invited" });
     expect(made).toEqual(["b@x.y"]);
+  });
+
+  test("a suspended account is refused and gets no session", async () => {
+    suspended = ["a@x.y"];
+    sessions.length = 0;
+    const { d } = door(["a@x.y"], []);
+    expect(await admit("a@x.y", d)).toEqual({ ok: false, why: "suspended" });
+    expect(sessions).toEqual([]);
+    suspended = [];
+  });
+});
+
+describe("the Worker is the only gate: Access lets in anyone with a PIN", () => {
+  test("a withdrawn invitation, a removed person and a lookalike email are all refused", async () => {
+    const { s, token } = await accessInstance();
+    await s.accounts.inviteEmail("bob@example.com");
+    await s.accounts.uninviteEmail("bob@example.com");
+    await s.accounts.user("ann@example.com");
+    for (const email of [
+      "bob@example.com",
+      "ann@example.com.evil.example",
+      "ann+x@example.com",
+      "nn@example.com",
+    ]) {
+      const r = await viaAccess(s, await token(email));
+      expect([email, r.status]).toEqual([email, 403]);
+      expect(r.headers.get("Set-Cookie")).toBeNull();
+      expect(await r.text()).toContain("By invitation");
+      expect(users(s, email)).toBe(0);
+    }
+  });
+
+  test("a suspended account is refused, with no session", async () => {
+    const { s, token } = await accessInstance();
+    await s.accounts.user("ann@example.com");
+    s.db.run("UPDATE users SET suspended = ? WHERE email = ?", [
+      new Date().toISOString(),
+      "ann@example.com",
+    ]);
+    const r = await viaAccess(s, await token("ann@example.com"));
+    expect(r.status).toBe(403);
+    expect(r.headers.get("Set-Cookie")).toBeNull();
+    expect(await r.text()).toContain("suspended");
+  });
+
+  test("an invitation made after Access was set up works at once, with no sync", async () => {
+    const { s, token } = await accessInstance();
+    const before = await viaAccess(s, await token("cat@example.com"));
+    expect(before.status).toBe(403);
+    await s.accounts.inviteEmail("cat@example.com");
+    const after = await viaAccess(s, await token("cat@example.com"));
+    expect(after.status).toBe(303);
+    expect((await s.sessions.user(sessionOf(after)))?.email).toBe("cat@example.com");
+  });
+
+  test("a token whose email is not an email signs nobody in", async () => {
+    const { s } = await accessInstance();
+    const k = await signerReady;
+    for (const email of ["", "not-an-email", 42]) {
+      const t = await k.sign(claims(Date.now(), { email: email as string }));
+      const r = await viaAccess(s, t);
+      expect(r.status).toBe(403);
+      expect(r.headers.get("Set-Cookie")).toBeNull();
+    }
   });
 });
 

@@ -36,25 +36,46 @@ export function workerNameFrom(folder: string): string {
   return name && !workerNameProblem(name) ? name : "tempra";
 }
 
+/** Answers given up front (flags such as `--worker` and `--domain`): those are not asked. */
+export interface Given {
+  worker?: string;
+  /** "" means workers.dev. */
+  domain?: string;
+}
+
 /**
- * Asks for the Worker's name, an optional custom domain and the sign-in method, offering `current`
- * as the defaults; asks again after an answer that is not valid. The render Worker is not asked
- * about: it is not part of an instance yet, so `render` stays false.
+ * Asks for the Worker's name and an optional custom domain, offering `current` as the defaults
+ * and skipping what `given` answers; asks again after an answer that is not valid. Sign-in is
+ * Cloudflare Access and is not asked; nor is the render Worker, which is not part of an instance
+ * yet, so `render` stays false.
  */
-export function askSettings(ask: Ask, current: Partial<TempraFile> = {}): TempraFile {
-  const worker = askUntil(
-    ask,
-    `Worker name (also names its database, bucket and queues) [${current.worker ?? "tempra"}]:`,
-    current.worker ?? "tempra",
-    workerNameProblem,
-  );
-  const domainAnswer = askUntil(
-    ask,
-    `Custom domain, on a zone in your Cloudflare account (blank for workers.dev${current.domain ? `, "-" for none` : ""}) [${current.domain ?? ""}]:`,
-    current.domain ?? "",
-    (a) => (a === "-" ? null : domainProblem(a.toLowerCase())),
-  ).toLowerCase();
-  const domain = domainAnswer === "-" ? "" : domainAnswer;
+export function askSettings(
+  ask: Ask,
+  current: Partial<TempraFile> = {},
+  given: Given = {},
+): TempraFile {
+  const worker =
+    given.worker ??
+    askUntil(
+      ask,
+      `Worker name (also names its database, bucket and queues) [${current.worker ?? "tempra"}]:`,
+      current.worker ?? "tempra",
+      workerNameProblem,
+    );
+  const givenProblem = given.worker === undefined ? null : workerNameProblem(given.worker);
+  if (givenProblem) throw new Error(givenProblem);
+  const domainAnswer =
+    given.domain ??
+    askUntil(
+      ask,
+      `Custom domain, on a zone in your Cloudflare account (blank for workers.dev${current.domain ? `, "-" for none` : ""}) [${current.domain ?? ""}]:`,
+      current.domain ?? "",
+      (a) => (a === "-" ? null : domainProblem(a.toLowerCase())),
+    );
+  const lower = domainAnswer.trim().toLowerCase();
+  const domainGivenProblem = given.domain === undefined ? null : domainProblem(lower);
+  if (domainGivenProblem) throw new Error(domainGivenProblem);
+  const domain = lower === "-" ? "" : lower;
   // Sign-in is Cloudflare Access. Email links need a sending address an instance's file cannot
   // set yet, so "email" is not offered; a file that already says it keeps it.
   const signin: Signin = current.signin ?? "access";

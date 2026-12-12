@@ -11,17 +11,19 @@ bun create tempra my-tempra
 ```
 
 That makes a folder with your settings (`tempra.config.json`) and this package as a dependency,
-and offers to run setup. Inside it:
+then runs setup: it checks your Cloudflare account and lists anything missing, makes you the
+instance's owner, creates what it needs, sets up sign-in through Cloudflare Access, deploys, and
+prints the URL to sign in at. Inside the folder:
 
 | Command                       | What it does                                                                     |
 | ----------------------------- | -------------------------------------------------------------------------------- |
-| `bun run setup`               | Create the database, bucket and queues, deploy, and print the setup code once    |
-| `bun run deploy`              | Apply the database migrations, deploy, and sync the Access policy                |
+| `bun run setup`               | Check the account, create what is missing, make you the owner, and deploy        |
+| `bun run deploy`              | Apply the database migrations and deploy                                         |
 | `bun run dev`                 | Run the instance locally on http://localhost:8787                                |
+| `bun run ci`                  | Make the API token for deploy-on-push and store it as a GitHub secret            |
 | `bun run secrets set NAME`    | Set a secret, such as `ANTHROPIC_API_KEY` for @tempra                            |
-| `bun run secrets setup-code`  | A new setup code, before the instance is claimed                                 |
-| `bun run access setup`        | Make the Cloudflare Access application for sign-in (after claiming)              |
-| `bun run access sync`         | Let the owner and invited people through Access                                  |
+| `bun run secrets setup-code`  | A new setup code, while the instance has no owner                                |
+| `bun run access setup`        | Make or correct the Cloudflare Access application (setup does this too)          |
 
 To update, bump this package's version and deploy again; the deploy applies the migrations it
 ships.

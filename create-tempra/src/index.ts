@@ -4,30 +4,34 @@
  *
  * The folder holds the owner's settings (tempra.config.json) and depends on @tempra/instance, which
  * ships the prebuilt Worker and the tempra CLI. It is meant to be its own git repository: commit
- * it, and updating Tempra is bumping that dependency. Asks for a Worker name, an optional custom
- * domain and the sign-in method, then offers to run `tempra setup`.
+ * it, and updating Tempra is bumping that dependency. Asks for a Worker name and an optional
+ * custom domain (or takes them as flags), then runs `tempra setup`, which asks for the owner's
+ * email: three questions at most.
  *
- *   --from <spec>   install @tempra/instance from <spec> instead of npm (a version, a tarball)
- *   --no-setup      stop after writing and installing the folder
+ *   --worker <name>   the Worker's name (default: from the folder's name)
+ *   --domain <host>   a custom domain; "" for workers.dev
+ *   --email <email>   the owner's email, passed on to `tempra setup`
+ *   --from <spec>     install @tempra/instance from <spec> instead of npm (a version, a tarball)
+ *   --no-setup        stop after writing and installing the folder
  */
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { $ } from "bun";
 import { askSettings, workerNameFrom } from "../../instance/cli/settings.ts";
-import { scaffold } from "./scaffold.ts";
+import { parseArgs, scaffold, setupArgs } from "./scaffold.ts";
 
 declare const TEMPRA_VERSION: string;
 declare const CF_VERSION: string;
 declare const WRANGLER_VERSION: string;
 
-const args = process.argv.slice(2);
-const flag = (name: string) => {
-  const i = args.indexOf(name);
-  return i === -1 ? undefined : args.splice(i, 2)[1];
-};
-const from = flag("--from");
-const noSetup = args.includes("--no-setup");
-const folder = args.find((a) => !a.startsWith("--")) ?? "my-tempra";
+let parsed: ReturnType<typeof parseArgs>;
+try {
+  parsed = parseArgs(process.argv.slice(2));
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(1);
+}
+const { folder, from, noSetup, given, email } = parsed;
 const dir = resolve(folder);
 const name = basename(dir);
 const tty = !!process.stdin.isTTY && !process.env.CI;
@@ -38,7 +42,13 @@ if (existsSync(dir) && readdirSync(dir).length > 0) {
 }
 
 console.log(`\nCreating a Tempra instance in ${folder}\n`);
-const settings = askSettings((q) => (tty ? prompt(q) : null), { worker: workerNameFrom(name) });
+let settings: ReturnType<typeof askSettings>;
+try {
+  settings = askSettings((q) => (tty ? prompt(q) : null), { worker: workerNameFrom(name) }, given);
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(1);
+}
 mkdirSync(dir, { recursive: true });
 scaffold(dir, name, settings, {
   instance: from ? resolveSpec(from) : `^${TEMPRA_VERSION}`,
@@ -54,16 +64,8 @@ if ((await $`git --version`.nothrow().quiet()).exitCode === 0) {
   await $`git init -q`.cwd(dir).nothrow().quiet();
 }
 
-const next = `Next, in ${folder}: \`bun run setup\` creates its resources in your Cloudflare account, deploys, and prints the setup code that claims it.`;
+const next = `Next, in ${folder}: \`bun run setup${email ? ` --email ${email}` : ""}\` checks your Cloudflare account, creates what the instance needs, makes you its owner and deploys.`;
 if (noSetup || !tty) {
-  console.log(`\n${next}\n`);
-  process.exit(0);
-}
-
-const answer = prompt(
-  "Set it up now? This creates a database, a bucket and queues in your Cloudflare account and deploys. [Y/n]",
-);
-if (answer?.trim().toLowerCase().startsWith("n")) {
   console.log(`\n${next}\n`);
   process.exit(0);
 }
@@ -79,7 +81,8 @@ if (!signedIn) {
   console.log("\nSign in to Cloudflare (a browser window opens):");
   await interactive(["bunx", "cf", "auth", "login"]);
 }
-await interactive(["bunx", "tempra", "setup"]);
+// setup checks the account and lists what it will create before it creates anything.
+await interactive(["bunx", "tempra", "setup", ...setupArgs(email)]);
 console.log(`\nYour instance lives in ${folder}: commit it, and deploy with \`bun run deploy\`.\n`);
 
 function cfEnv() {

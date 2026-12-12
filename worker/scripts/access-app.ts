@@ -5,16 +5,15 @@
  * session is what lasts). Nothing else on the host is behind Access. Returns the team domain and
  * the audience tag the Worker is deployed with (`access` in tempra.config.json). Created when
  * missing, corrected when it differs, never deleted; nothing else in the account is touched. Safe
- * to run again; `dryRun` only reads and says what it would do. Run by the instance CLI (TEMPRA-316), from the owner's machine or CI:
- * the API token never reaches the Worker.
+ * to run again; `dryRun` only reads and says what it would do. Run by the instance CLI
+ * (TEMPRA-316) through cf, with the owner's own Cloudflare login or an API token: no token ever
+ * reaches the Worker.
  *
- * Two policy shapes:
- * - `{ emails }` (recommended): allow only the instance's owner and invited people. Access then
- *   mails a PIN to nobody else, so nobody else takes one of the Zero Trust plan's seats (50 on the
- *   free plan; each person who authenticates holds one until removed, and once they are all held
- *   Access blocks every new person). Inviting someone means syncing the list again.
- * - `{ anyone: true }`: allow anyone who proves an email by PIN, and let the Worker decide. No sync,
- *   but every stranger who completes a PIN takes a seat, so 50 strangers lock invitees out.
+ * The policy allows anyone who proves an email with the PIN. Access proves the email; the Worker
+ * alone decides who is invited (src/access-signin.ts `admit`), so inviting someone needs no change
+ * here. An application made with the older policy, which listed the allowed emails, is converged
+ * to this one. The cost: every stranger who completes a PIN takes one of the Zero Trust plan's
+ * seats (50 on the free plan) until removed.
  */
 
 export type Api = (
@@ -26,15 +25,11 @@ export type Api = (
 /** The path Access covers; the Worker's ACCESS_PATH (src/access-signin.ts). */
 export const SIGN_IN_PATH = "/sign-in/access";
 
-export type Policy = { anyone: true } | { emails: string[] };
-
 export interface Want {
   /** The instance's Worker name; names the application and its policy. */
   worker: string;
   /** The instance's host: its custom domain, or `<worker>.<subdomain>.workers.dev` (`instanceHost`). */
   host: string;
-  /** Who Access lets through to the Worker. */
-  policy: Policy;
   /** The name on Access's sign-in page ("Log in to …"); the Worker's name when unset. */
   title?: string;
   /** How long Access's session for the path lasts; 5 minutes unless set. */
@@ -50,9 +45,9 @@ export interface Ensured {
   changes: string[];
 }
 
-/** The permissions the API token needs, for the message when it lacks them. */
+/** What an API token needs for the Access steps of `tempra setup`, for the message when it lacks them. */
 export const PERMISSIONS =
-  '"Access: Organizations, Identity Providers, and Groups Write", "Access: Apps and Policies Write" and "Workers Scripts Read"';
+  '"Access: Organizations, Identity Providers, and Groups Write" and "Access: Apps and Policies Write"';
 
 interface Idp {
   id: string;
@@ -64,6 +59,7 @@ interface PolicyRecord {
   decision: string;
   include: unknown[];
   require?: unknown[];
+  exclude?: unknown[];
 }
 interface App {
   id: string;
@@ -81,22 +77,6 @@ interface App {
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The emails a policy allows, cleaned, sorted and without repeats (so a re-sync is stable). */
-export function policyEmails(emails: string[]): string[] {
-  const clean = emails.map((e) => e.trim().toLowerCase()).filter(Boolean);
-  for (const e of clean) {
-    if (!/^[^\s@]+@[^\s@]+$/.test(e)) throw new Error(`Not an email address: ${e}`);
-  }
-  return [...new Set(clean)].sort();
-}
-
-/** The policy's include rules: the listed emails, or anyone who signs in with the PIN. */
-function includeFor(listed: string[] | null, otp: Idp): unknown[] {
-  return listed
-    ? listed.map((email) => ({ email: { email } }))
-    : [{ login_method: { id: otp.id } }];
-}
-
 /**
  * The instance's host: its custom domain, else its workers.dev hostname, from the account's
  * workers.dev subdomain.
@@ -108,18 +88,82 @@ export async function instanceHost(api: Api, worker: string, domain?: string | n
   return `${worker}.${sub.subdomain}.workers.dev`;
 }
 
+// ------------------------------------------------------------------ the Zero Trust organization
+
+/** The account's Zero Trust team domain, or null when it has no Zero Trust organization. */
+export async function zeroTrustTeam(api: Api): Promise<string | null> {
+  let org: Record<string, unknown> | null;
+  try {
+    org = (await api("GET", "/access/organizations")) as Record<string, unknown> | null;
+  } catch (e) {
+    // A refusal for want of permission is not "no organization": say so as it is.
+    if (permissionError(e)) throw e;
+    return null;
+  }
+  const team = String(org?.auth_domain ?? "");
+  return team || null;
+}
+
+/** Whether an API error is a missing permission rather than a missing thing. */
+export function permissionError(e: unknown): boolean {
+  return /\b(401|403)\b|\[10000\]|\b10000\b|Authentication error|not authorized|Unauthorized/i.test(
+    String((e as Error)?.message ?? e),
+  );
+}
+
+/**
+ * A team name for a new Zero Trust organization, from the Worker's name: the subdomain of
+ * `<team>.cloudflareaccess.com`, which is unique across Cloudflare, so `suffix` varies it.
+ */
+export function teamName(worker: string, suffix = ""): string {
+  const base = worker.replace(/[^a-z0-9-]/g, "-").slice(0, 40);
+  return suffix ? `${base}-${suffix}` : base;
+}
+
+/**
+ * Makes sure the account has a Zero Trust organization; resolves to its team domain. When there
+ * is none it creates one named `name` on `<team>.cloudflareaccess.com`, trying `team`, then with
+ * a short suffix should another account hold that name.
+ */
+export async function ensureZeroTrust(
+  api: Api,
+  want: { team: string; name: string },
+  dryRun = false,
+  suffix: () => string = () => Math.random().toString(36).slice(2, 6),
+): Promise<{ team: string; created: boolean }> {
+  const found = await zeroTrustTeam(api);
+  if (found) return { team: found, created: false };
+  if (dryRun) return { team: `${want.team}.cloudflareaccess.com`, created: true };
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const team = `${attempt === 0 ? want.team : teamName(want.team, suffix())}.cloudflareaccess.com`;
+    try {
+      const org = (await api("POST", "/access/organizations", {
+        name: want.name,
+        auth_domain: team,
+      })) as Record<string, unknown> | null;
+      return { team: String(org?.auth_domain ?? team), created: true };
+    } catch (e) {
+      if (permissionError(e)) throw e;
+      lastError = e;
+    }
+  }
+  throw new Error(
+    `Could not create a Zero Trust organization: ${(lastError as Error)?.message ?? lastError}\nCreate one at https://one.dash.cloudflare.com/ (Zero Trust, the Free plan), then run setup again.`,
+  );
+}
+
+// ------------------------------------------------------------------ the application
+
+/** The policy's include rule: anyone who signs in with the one-time PIN. */
+const anyoneWithPin = (otp: Idp) => [{ login_method: { id: otp.id } }];
+
 export async function ensureAccessApp(api: Api, want: Want, dryRun = false): Promise<Ensured> {
   const changes: string[] = [];
   const domain = `${want.host}${SIGN_IN_PATH}`;
   const sessionDuration = want.sessionDuration ?? "5m";
-  // A listed policy is checked before anything is written.
-  const listed = "anyone" in want.policy ? null : policyEmails(want.policy.emails);
-  if (listed?.length === 0) {
-    throw new Error("The Access policy needs at least one email: claim the instance first.");
-  }
 
-  const org = (await api("GET", "/access/organizations")) as Record<string, unknown>;
-  const team = String(org.auth_domain ?? "");
+  const team = await zeroTrustTeam(api);
   if (!team) throw new Error("This account has no Zero Trust organization; create one first.");
 
   // The one-time PIN login (a code mailed to the person signing in).
@@ -136,16 +180,16 @@ export async function ensureAccessApp(api: Api, want: Want, dryRun = false): Pro
         })) as Idp);
   }
 
-  // One reusable policy for the instance's sign-in.
+  // One reusable policy for the instance's sign-in. An older one listing emails is converged.
   const policyName = `${want.worker}: sign-in`;
   const policyBody = {
     name: policyName,
     decision: "allow",
-    include: includeFor(listed, otp),
+    include: anyoneWithPin(otp),
     exclude: [],
     require: [],
   };
-  const who = listed ? `${listed.length} email(s)` : "anyone with a one-time PIN";
+  const who = "anyone with a one-time PIN; Tempra decides who is invited";
   const policies = (await api("GET", "/access/policies")) as PolicyRecord[];
   let policy = policies.find((p) => p.name === policyName);
   if (!policy) {
@@ -156,7 +200,8 @@ export async function ensureAccessApp(api: Api, want: Want, dryRun = false): Pro
   } else if (
     policy.decision !== "allow" ||
     !same(policy.include, policyBody.include) ||
-    (policy.require ?? []).length > 0
+    (policy.require ?? []).length > 0 ||
+    (policy.exclude ?? []).length > 0
   ) {
     changes.push(`correct the policy "${policyName}" (allow ${who})`);
     if (!dryRun) {
@@ -202,7 +247,69 @@ export async function ensureAccessApp(api: Api, want: Want, dryRun = false): Pro
   return { team, aud: app?.aud ?? "", changes };
 }
 
-/** Cloudflare's v4 API for one account, unwrapping `result` and naming missing permissions. */
+// ------------------------------------------------------------------ reaching Cloudflare's API
+
+/** Runs cf with these arguments and resolves to its output (scripts/cf-run.ts `cf`, or a stand-in). */
+export type CfRun = (args: string[]) => Promise<string>;
+
+/**
+ * Cloudflare's API through cf's own commands, so they run with whatever cf is signed in with: the
+ * owner's `cf auth login` session (whose default scopes include Access, Zero Trust and D1) or
+ * CLOUDFLARE_API_TOKEN. cf picks the account (CLOUDFLARE_ACCOUNT_ID when the login reaches
+ * several). Only the calls this file and the instance CLI make are mapped; any other is refused.
+ * cf prints the API's `result` unwrapped.
+ */
+export function cfApi(run: CfRun): Api {
+  const zt = ["zero-trust"];
+  const body = (b: unknown) => ["--body", JSON.stringify(b ?? {})];
+  const routes: [string, RegExp, (m: RegExpMatchArray, b: unknown) => string[]][] = [
+    ["GET", /^\/access\/organizations$/, () => [...zt, "organization", "get"]],
+    ["POST", /^\/access\/organizations$/, (_, b) => [...zt, "organization", "create", ...body(b)]],
+    ["GET", /^\/access\/identity_providers$/, () => [...zt, "identity-providers", "list"]],
+    [
+      "POST",
+      /^\/access\/identity_providers$/,
+      (_, b) => [...zt, "identity-providers", "create", ...body(b)],
+    ],
+    ["GET", /^\/access\/policies$/, () => [...zt, "access", "policies", "list"]],
+    ["POST", /^\/access\/policies$/, (_, b) => [...zt, "access", "policies", "create", ...body(b)]],
+    [
+      "PUT",
+      /^\/access\/policies\/([\w-]+)$/,
+      (m, b) => [...zt, "access", "policies", "update", m[1] ?? "", ...body(b)],
+    ],
+    ["GET", /^\/access\/apps$/, () => [...zt, "access", "applications", "list"]],
+    ["POST", /^\/access\/apps$/, (_, b) => [...zt, "access", "applications", "create", ...body(b)]],
+    [
+      "PUT",
+      /^\/access\/apps\/([\w-]+)$/,
+      (m, b) => [...zt, "access", "applications", "update", m[1] ?? "", ...body(b)],
+    ],
+    [
+      "POST",
+      /^\/d1\/database\/([\w-]+)\/query$/,
+      (m, b) => ["d1", "query", m[1] ?? "", ...body(b)],
+    ],
+  ];
+  return async (method, path, b) => {
+    for (const [verb, pattern, args] of routes) {
+      const m = method === verb ? path.match(pattern) : null;
+      if (!m) continue;
+      const out = (await run(args(m, b))).trim();
+      return out ? JSON.parse(out) : null;
+    }
+    throw new UnsupportedCall(method, path);
+  };
+}
+
+/** A call cf has no command for (the account's workers.dev subdomain, for one). */
+export class UnsupportedCall extends Error {
+  constructor(method: string, path: string) {
+    super(`cf has no command for ${method} ${path}`);
+  }
+}
+
+/** Cloudflare's v4 API for one account with an API token, unwrapping `result`. */
 export function cloudflareApi(account: string, token: string, fetcher: typeof fetch = fetch): Api {
   return async (method, path, body) => {
     const r = await fetcher(`https://api.cloudflare.com/client/v4/accounts/${account}${path}`, {

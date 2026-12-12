@@ -1,10 +1,11 @@
 import type { Context, Hono } from "hono";
 import type { Deps } from "./app";
+import { emailOk } from "./claim-owner";
 import { sha256Hex } from "./format/hash";
 import { alertNotice, esc, invalid, messageBody, messagePage } from "./oauth/pages";
 import { fromThisSite } from "./origin";
 import { readCookie, SESSION_COOKIE, sessionCookie } from "./session";
-import { EMAIL, html } from "./signin";
+import { html } from "./signin";
 
 /**
  * Claiming an instance (TEMPRA-244; tempra-dev `service/instances.md`, `decisions/self-hosted-instances.md`):
@@ -114,7 +115,7 @@ export function registerClaimRoutes<E extends AppEnv>(
         TITLE,
       );
     }
-    if (!EMAIL.test(email) || email.length > 254) {
+    if (!emailOk(email)) {
       return html(
         claimForm({ email, error: "That does not look like an email address.", field: "email" }),
         400,

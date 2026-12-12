@@ -9,14 +9,14 @@ import {
   workerNameProblem,
 } from "../../instance/cli/settings.ts";
 import { loadTempraConfig, resolveDeployment } from "../../worker/config.ts";
-import { DEPLOY_WORKFLOW, scaffold } from "../src/scaffold.ts";
+import { DEPLOY_WORKFLOW, files, parseArgs, scaffold, setupArgs } from "../src/scaffold.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-const VERSIONS = { instance: "^0.1.0", cf: "1.0.0-beta.9", wrangler: "4.142.0" };
+const VERSIONS = { instance: "^0.2.0", cf: "1.0.0-beta.9", wrangler: "4.142.0" };
 
 /** Answers questions in order, then blank (the default) for the rest. */
 function answering(...answers: string[]) {
@@ -48,7 +48,7 @@ describe("scaffold", () => {
 
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
     expect(pkg.dependencies).toEqual({
-      "@tempra/instance": "^0.1.0",
+      "@tempra/instance": "^0.2.0",
       cf: "1.0.0-beta.9",
       wrangler: "4.142.0",
     });
@@ -58,6 +58,7 @@ describe("scaffold", () => {
       dev: "tempra dev",
       secrets: "tempra secrets",
       access: "tempra access",
+      ci: "tempra ci",
     });
     expect(readFileSync(join(dir, "cloudflare.config.ts"), "utf-8")).toContain(
       'import { defineTempra } from "@tempra/instance/config"',
@@ -85,6 +86,68 @@ describe("scaffold", () => {
     expect(DEPLOY_WORKFLOW).toContain("bun run deploy");
     expect(DEPLOY_WORKFLOW).not.toMatch(/run setup|secrets setup-code/);
     expect(DEPLOY_WORKFLOW).toContain("bun install --frozen-lockfile");
+    // The token comes from `bun run ci`, and needs nothing for Access.
+    expect(DEPLOY_WORKFLOW).toContain("bun run ci");
+    expect(DEPLOY_WORKFLOW).toContain("no Access permissions");
+  });
+
+  test("the README tells the one-command flow, and nothing of access sync", () => {
+    const readme = files("acme-docs", VERSIONS)["README.md"] ?? "";
+    expect(readme).toContain("bun run setup");
+    expect(readme).toContain("bun run ci");
+    expect(readme).toContain("--email");
+    expect(readme).toContain("invitation works at once");
+    expect(readme).not.toContain("access sync");
+  });
+});
+
+describe("arguments", () => {
+  test("the folder, flags with or without =, and --no-setup", () => {
+    expect(
+      parseArgs([
+        "my-docs",
+        "--worker",
+        "Team-Docs",
+        "--domain=Docs.Acme.dev",
+        "--email",
+        "ann@example.com",
+        "--no-setup",
+      ]),
+    ).toEqual({
+      folder: "my-docs",
+      noSetup: true,
+      given: { worker: "team-docs", domain: "docs.acme.dev" },
+      email: "ann@example.com",
+    });
+    expect(parseArgs([])).toEqual({ folder: "my-tempra", noSetup: false, given: {} });
+    expect(parseArgs(["--from", "./x.tgz", "here"])).toMatchObject({
+      folder: "here",
+      from: "./x.tgz",
+    });
+  });
+
+  test('--domain "" (or bare) is workers.dev; an unknown option is refused', () => {
+    expect(parseArgs(["x", "--domain", ""]).given).toEqual({ domain: "" });
+    expect(parseArgs(["x", "--domain", "--no-setup"]).given).toEqual({ domain: "" });
+    expect(() => parseArgs(["x", "--domian", "a.b"])).toThrow("Unknown option --domian");
+  });
+
+  test("without a terminal the flags are the answers: the domain is kept, nothing asked", () => {
+    const a = answering();
+    const { given } = parseArgs(["x", "--worker", "team-docs", "--domain", "docs.acme.dev"]);
+    expect(askSettings(() => null, { worker: "x" }, given)).toMatchObject({
+      worker: "team-docs",
+      domain: "docs.acme.dev",
+    });
+    expect(askSettings(a.ask, { worker: "x" }, { domain: "" }).domain).toBeNull();
+    expect(a.asked).toHaveLength(1); // only the Worker's name
+    expect(() => askSettings(a.ask, {}, { domain: "not a domain" })).toThrow();
+    expect(() => askSettings(a.ask, {}, { worker: "Bad Name" })).toThrow();
+  });
+
+  test("the owner's email goes on to tempra setup", () => {
+    expect(setupArgs("ann@example.com")).toEqual(["--email", "ann@example.com"]);
+    expect(setupArgs()).toEqual([]);
   });
 });
 

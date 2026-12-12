@@ -1,19 +1,27 @@
 import { describe, expect, test } from "bun:test";
 import {
   type Api,
+  cfApi,
   cloudflareApi,
   ensureAccessApp,
+  ensureZeroTrust,
   instanceHost,
   PERMISSIONS,
+  permissionError,
   SIGN_IN_PATH,
+  teamName,
+  UnsupportedCall,
   type Want,
+  zeroTrustTeam,
 } from "../scripts/access-app";
 import { ACCESS_PATH } from "../src/access-signin";
 
 /** Access as an account holds it: what exists, and every write made. Nothing real is called. */
-function fakeAccess(start: { idps?: unknown[]; policies?: unknown[]; apps?: unknown[] } = {}) {
+function fakeAccess(
+  start: { idps?: unknown[]; policies?: unknown[]; apps?: unknown[]; org?: boolean } = {},
+) {
   const state = {
-    org: { auth_domain: "acme.cloudflareaccess.com" },
+    org: start.org === false ? null : { auth_domain: "acme.cloudflareaccess.com" },
     idps: [...(start.idps ?? [{ id: "cf", type: "cloudflare" }])] as Record<string, unknown>[],
     policies: [...(start.policies ?? [])] as Record<string, unknown>[],
     apps: [...(start.apps ?? [])] as Record<string, unknown>[],
@@ -23,7 +31,16 @@ function fakeAccess(start: { idps?: unknown[]; policies?: unknown[]; apps?: unkn
   const api: Api = async (method, path, body) => {
     if (method !== "GET") writes.push([method, path, body]);
     const b = body as Record<string, unknown>;
-    if (path === "/access/organizations") return { ...state.org };
+    if (path === "/access/organizations") {
+      if (method === "POST") {
+        if (b.auth_domain === "taken.cloudflareaccess.com")
+          throw new Error("POST: 400 [12000] auth_domain taken");
+        state.org = { auth_domain: String(b.auth_domain) };
+        return state.org;
+      }
+      if (!state.org) throw new Error("GET /access/organizations: 404 [9999] not found");
+      return { ...state.org };
+    }
     if (path === "/workers/subdomain") return { subdomain: "acme-account" };
     if (path === "/access/identity_providers") {
       if (method === "GET") return state.idps;
@@ -56,11 +73,16 @@ function fakeAccess(start: { idps?: unknown[]; policies?: unknown[]; apps?: unkn
   return { api, state, writes };
 }
 
-const LISTED: Want = {
-  worker: "acme-docs",
-  host: "docs.acme.example",
-  title: "Acme docs",
-  policy: { emails: ["Owner@Acme.example", "bob@acme.example", "owner@acme.example"] },
+const WANT: Want = { worker: "acme-docs", host: "docs.acme.example", title: "Acme docs" };
+
+/** The policy an instance had before the Worker became the only gate: a list of emails. */
+const LISTED_POLICY = {
+  id: "pol-old",
+  name: "acme-docs: sign-in",
+  decision: "allow",
+  include: [{ email: { email: "owner@acme.example" } }, { email: { email: "bob@acme.example" } }],
+  exclude: [],
+  require: [],
 };
 
 describe("the Access application for an instance's sign-in (TEMPRA-246)", () => {
@@ -68,9 +90,9 @@ describe("the Access application for an instance's sign-in (TEMPRA-246)", () => 
     expect(SIGN_IN_PATH).toBe(ACCESS_PATH);
   });
 
-  test("a fresh account gets the PIN login, a policy listing the people, and the one-path app", async () => {
+  test("a fresh account gets the PIN login, a policy for anyone with a PIN, and the one-path app", async () => {
     const f = fakeAccess();
-    const got = await ensureAccessApp(f.api, LISTED);
+    const got = await ensureAccessApp(f.api, WANT);
     expect(got.team).toBe("acme.cloudflareaccess.com");
     expect(got.aud).toMatch(/^audapp/);
     expect(f.writes.map(([m, p]) => `${m} ${p}`)).toEqual([
@@ -79,14 +101,13 @@ describe("the Access application for an instance's sign-in (TEMPRA-246)", () => 
       "POST /access/apps",
     ]);
     const [, , policy] = f.writes[1] ?? [];
-    expect(policy).toMatchObject({
+    expect(policy).toEqual({
       name: "acme-docs: sign-in",
       decision: "allow",
-      // Cleaned, without repeats, in a stable order.
-      include: [
-        { email: { email: "bob@acme.example" } },
-        { email: { email: "owner@acme.example" } },
-      ],
+      // Access proves the email; the Worker decides who is invited.
+      include: [{ login_method: { id: "idp-1" } }],
+      exclude: [],
+      require: [],
     });
     const [, , app] = f.writes[2] ?? [];
     expect(app).toMatchObject({
@@ -101,34 +122,35 @@ describe("the Access application for an instance's sign-in (TEMPRA-246)", () => 
     });
   });
 
-  test("anyone with a PIN: the policy includes the PIN login, not emails", async () => {
-    const f = fakeAccess({ idps: [{ id: "otp", type: "onetimepin" }] });
-    await ensureAccessApp(f.api, { ...LISTED, policy: { anyone: true } });
-    expect(f.writes.map(([m, p]) => `${m} ${p}`)).toEqual([
-      "POST /access/policies",
-      "POST /access/apps",
+  test("a policy that lists emails is converged to the PIN policy, in place, once", async () => {
+    const f = fakeAccess({ idps: [{ id: "otp", type: "onetimepin" }], policies: [LISTED_POLICY] });
+    const first = await ensureAccessApp(f.api, WANT);
+    expect(first.changes[0]).toContain('correct the policy "acme-docs: sign-in"');
+    expect(f.writes[0]?.slice(0, 2)).toEqual(["PUT", "/access/policies/pol-old"]);
+    expect(f.state.policies).toEqual([
+      expect.objectContaining({ id: "pol-old", include: [{ login_method: { id: "otp" } }] }),
     ]);
-    expect(f.writes[0]?.[2]).toMatchObject({ include: [{ login_method: { id: "otp" } }] });
+    f.writes.length = 0;
+    const again = await ensureAccessApp(f.api, WANT);
+    expect(again.changes).toEqual([]);
+    expect(f.writes).toEqual([]);
   });
 
-  test("running again changes nothing; a new invitee or a drifted app is corrected", async () => {
+  test("running again changes nothing; a drifted app or policy is corrected", async () => {
     const f = fakeAccess();
-    const first = await ensureAccessApp(f.api, LISTED);
+    const first = await ensureAccessApp(f.api, WANT);
     f.writes.length = 0;
-    const again = await ensureAccessApp(f.api, LISTED);
+    const again = await ensureAccessApp(f.api, WANT);
     expect(again).toEqual({ ...first, changes: [] });
     expect(f.writes).toEqual([]);
 
-    // Someone invited; someone lengthened the session in the dashboard.
+    // Someone lengthened the session and added a require rule in the dashboard.
     (f.state.apps[0] as Record<string, unknown>).session_duration = "24h";
-    const synced = await ensureAccessApp(f.api, {
-      ...LISTED,
-      policy: { emails: ["owner@acme.example", "bob@acme.example", "cat@acme.example"] },
-    });
-    expect(synced.changes).toHaveLength(2);
-    expect(synced.aud).toBe(first.aud);
+    (f.state.policies[0] as Record<string, unknown>).require = [{ geo: { country_code: "PT" } }];
+    const corrected = await ensureAccessApp(f.api, WANT);
+    expect(corrected.changes).toHaveLength(2);
+    expect(corrected.aud).toBe(first.aud);
     expect(f.writes.map(([m]) => m)).toEqual(["PUT", "PUT"]);
-    expect((f.state.policies[0] as { include: unknown[] }).include).toHaveLength(3);
     expect((f.state.apps[0] as Record<string, unknown>).session_duration).toBe("5m");
     // Nothing it does not manage is touched, and nothing is deleted.
     expect(f.state.idps.map((i) => i.type)).toEqual(["cloudflare", "onetimepin"]);
@@ -138,27 +160,22 @@ describe("the Access application for an instance's sign-in (TEMPRA-246)", () => 
   test("another app on the host, or one over the whole host, is left alone", async () => {
     const whole = { id: "other", domain: "docs.acme.example", aud: "x", name: "whole host" };
     const f = fakeAccess({ apps: [whole] });
-    await ensureAccessApp(f.api, LISTED);
+    await ensureAccessApp(f.api, WANT);
     expect(f.state.apps).toHaveLength(2);
     expect(f.state.apps[0]).toEqual(whole);
   });
 
   test("a dry run reads only", async () => {
     const f = fakeAccess();
-    const got = await ensureAccessApp(f.api, LISTED, true);
+    const got = await ensureAccessApp(f.api, WANT, true);
     expect(f.writes).toEqual([]);
     expect(got.changes).toHaveLength(3);
     expect(got.aud).toBe("");
   });
 
-  test("a listed policy needs someone in it", async () => {
-    const f = fakeAccess();
-    await expect(ensureAccessApp(f.api, { ...LISTED, policy: { emails: [] } })).rejects.toThrow(
-      /at least one email/,
-    );
-    await expect(
-      ensureAccessApp(f.api, { ...LISTED, policy: { emails: ["not-an-email"] } }),
-    ).rejects.toThrow(/Not an email/);
+  test("without a Zero Trust organization it says so and writes nothing", async () => {
+    const f = fakeAccess({ org: false });
+    await expect(ensureAccessApp(f.api, WANT)).rejects.toThrow(/no Zero Trust organization/);
     expect(f.writes).toEqual([]);
   });
 
@@ -174,6 +191,112 @@ describe("the Access application for an instance's sign-in (TEMPRA-246)", () => 
         { success: false, errors: [{ code: 10000, message: "Authentication error" }] },
         { status: 403 },
       )) as unknown as typeof fetch);
-    await expect(ensureAccessApp(api, LISTED)).rejects.toThrow(PERMISSIONS);
+    await expect(ensureAccessApp(api, WANT)).rejects.toThrow(PERMISSIONS);
+  });
+});
+
+describe("the Zero Trust organization", () => {
+  test("found, it is used; missing, it is made on the team named after the Worker", async () => {
+    const found = fakeAccess();
+    expect(await ensureZeroTrust(found.api, { team: "acme-docs", name: "Acme" })).toEqual({
+      team: "acme.cloudflareaccess.com",
+      created: false,
+    });
+    expect(found.writes).toEqual([]);
+
+    const none = fakeAccess({ org: false });
+    expect(await zeroTrustTeam(none.api)).toBeNull();
+    expect(await ensureZeroTrust(none.api, { team: "acme-docs", name: "Acme" })).toEqual({
+      team: "acme-docs.cloudflareaccess.com",
+      created: true,
+    });
+    expect(none.writes).toEqual([
+      [
+        "POST",
+        "/access/organizations",
+        { name: "Acme", auth_domain: "acme-docs.cloudflareaccess.com" },
+      ],
+    ]);
+    // Again: found, nothing made.
+    none.writes.length = 0;
+    expect((await ensureZeroTrust(none.api, { team: "acme-docs", name: "Acme" })).created).toBe(
+      false,
+    );
+    expect(none.writes).toEqual([]);
+  });
+
+  test("a team name another account holds gets a suffix; a dry run makes nothing", async () => {
+    const f = fakeAccess({ org: false });
+    const got = await ensureZeroTrust(f.api, { team: "taken", name: "Acme" }, false, () => "x7k2");
+    expect(got.team).toBe("taken-x7k2.cloudflareaccess.com");
+    const dry = fakeAccess({ org: false });
+    expect(
+      (await ensureZeroTrust(dry.api, { team: "acme-docs", name: "Acme" }, true)).created,
+    ).toBe(true);
+    expect(dry.writes).toEqual([]);
+  });
+
+  test("a refusal for want of permission is not taken for a missing organization", async () => {
+    const refused: Api = async () => {
+      throw new Error("cf zero-trust organization get exited 1: [10000] Authentication error");
+    };
+    await expect(zeroTrustTeam(refused)).rejects.toThrow(/10000/);
+    await expect(ensureZeroTrust(refused, { team: "t", name: "n" })).rejects.toThrow(/10000/);
+    expect(permissionError(new Error("GET /x: 403 Forbidden"))).toBe(true);
+    expect(permissionError(new Error("[9999] not found"))).toBe(false);
+  });
+
+  test("team names come from the Worker's name", () => {
+    expect(teamName("acme-docs")).toBe("acme-docs");
+    expect(teamName("acme-docs", "ab12")).toBe("acme-docs-ab12");
+  });
+});
+
+describe("Cloudflare's API through cf", () => {
+  test("each call is a cf command, with the body as --body; the output is parsed", async () => {
+    const ran: string[][] = [];
+    const api = cfApi(async (args) => {
+      ran.push(args);
+      return args.includes("list") ? "[]" : '{"ok":true}';
+    });
+    await api("GET", "/access/organizations");
+    await api("POST", "/access/organizations", {
+      name: "n",
+      auth_domain: "t.cloudflareaccess.com",
+    });
+    await api("GET", "/access/identity_providers");
+    await api("POST", "/access/identity_providers", { type: "onetimepin" });
+    await api("GET", "/access/policies");
+    await api("POST", "/access/policies", { name: "p" });
+    await api("PUT", "/access/policies/pol-1", { name: "p" });
+    expect(await api("GET", "/access/apps")).toEqual([]);
+    await api("POST", "/access/apps", { name: "a" });
+    expect(await api("PUT", "/access/apps/app-1", { name: "a" })).toEqual({ ok: true });
+    await api("POST", "/d1/database/db-1/query", { sql: "SELECT 1", params: [] });
+    expect(ran).toEqual([
+      ["zero-trust", "organization", "get"],
+      [
+        "zero-trust",
+        "organization",
+        "create",
+        "--body",
+        '{"name":"n","auth_domain":"t.cloudflareaccess.com"}',
+      ],
+      ["zero-trust", "identity-providers", "list"],
+      ["zero-trust", "identity-providers", "create", "--body", '{"type":"onetimepin"}'],
+      ["zero-trust", "access", "policies", "list"],
+      ["zero-trust", "access", "policies", "create", "--body", '{"name":"p"}'],
+      ["zero-trust", "access", "policies", "update", "pol-1", "--body", '{"name":"p"}'],
+      ["zero-trust", "access", "applications", "list"],
+      ["zero-trust", "access", "applications", "create", "--body", '{"name":"a"}'],
+      ["zero-trust", "access", "applications", "update", "app-1", "--body", '{"name":"a"}'],
+      ["d1", "query", "db-1", "--body", '{"sql":"SELECT 1","params":[]}'],
+    ]);
+  });
+
+  test("a call cf has no command for is refused, not guessed", async () => {
+    const api = cfApi(async () => "{}");
+    await expect(api("GET", "/workers/subdomain")).rejects.toBeInstanceOf(UnsupportedCall);
+    await expect(api("PATCH", "/access/apps/x")).rejects.toBeInstanceOf(UnsupportedCall);
   });
 });

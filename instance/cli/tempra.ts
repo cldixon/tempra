@@ -2,14 +2,14 @@
 /**
  * tempra: set up, deploy and look after one Tempra instance, from the folder that holds its
  * `tempra.config.json` (one made by `bun create tempra`). The commands are in commands.ts; this
- * file connects them to the terminal, cf and Cloudflare's API. `tempra help` lists them.
+ * file connects them to the terminal, cf and the machine. `tempra help` lists them.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cloudflareApi } from "../../worker/scripts/access-app.ts";
 import { cf, setCfDir } from "../../worker/scripts/cf-run.ts";
-import { CliError, type Ctx, main, NEEDS_TOKEN } from "./commands.ts";
+import { type Ctx, main } from "./commands.ts";
 
 const dir = process.cwd();
 setCfDir(dir);
@@ -59,10 +59,52 @@ const ctx: Ctx = {
       console.log();
     }
   },
-  async api() {
+  async exec(cmd, opts = {}) {
+    try {
+      const p = Bun.spawn(cmd, {
+        cwd: dir,
+        env: process.env,
+        stdin: opts.input === undefined ? "ignore" : new Blob([opts.input]),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err] = await Promise.all([
+        new Response(p.stdout).text(),
+        new Response(p.stderr).text(),
+      ]);
+      return { code: await p.exited, output: `${out}${err}` };
+    } catch {
+      // Not installed.
+      return { code: 127, output: "" };
+    }
+  },
+  async subdomain() {
+    // cf has no command for the workers.dev subdomain; an API token (CI) can read it.
     const token = process.env.CLOUDFLARE_API_TOKEN;
-    if (!token) throw new CliError(NEEDS_TOKEN);
-    return cloudflareApi(await accountId(), token);
+    const account = token ? await accountId() : null;
+    if (!token || !account) return undefined;
+    try {
+      const sub = (await cloudflareApi(account, token)("GET", "/workers/subdomain")) as {
+        subdomain?: string;
+      } | null;
+      return sub?.subdomain || null;
+    } catch {
+      return undefined;
+    }
+  },
+  async open(url) {
+    if (!process.stdout.isTTY || process.env.CI) return;
+    const opener =
+      process.platform === "darwin"
+        ? "open"
+        : process.platform === "win32"
+          ? "explorer"
+          : "xdg-open";
+    try {
+      Bun.spawn([opener, url], { stdio: ["ignore", "ignore", "ignore"] });
+    } catch {
+      // No browser here: the URL is printed.
+    }
   },
   writeFile: (path, text) => {
     writeFileSync(path, text);
@@ -70,18 +112,17 @@ const ctx: Ctx = {
   exists: existsSync,
 };
 
-/** CLOUDFLARE_ACCOUNT_ID, else the one account cf's session reaches. */
-async function accountId(): Promise<string> {
+/** CLOUDFLARE_ACCOUNT_ID, else the one account cf's session reaches, else null. */
+async function accountId(): Promise<string | null> {
   const set = process.env.CLOUDFLARE_ACCOUNT_ID;
   if (set) return set;
-  const who = JSON.parse(await cf(["auth", "whoami"])) as { accounts?: { id: string }[] };
-  const accounts = who.accounts ?? [];
-  if (accounts.length === 1 && accounts[0]) return accounts[0].id;
-  throw new CliError(
-    accounts.length
-      ? "Your session reaches several accounts: set CLOUDFLARE_ACCOUNT_ID to the instance's."
-      : NEEDS_TOKEN,
-  );
+  try {
+    const who = JSON.parse(await cf(["auth", "whoami"])) as { accounts?: { id: string }[] };
+    const accounts = who.accounts ?? [];
+    return accounts.length === 1 ? (accounts[0]?.id ?? null) : null;
+  } catch {
+    return null;
+  }
 }
 
 process.exit(await main(process.argv.slice(2), ctx));

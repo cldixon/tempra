@@ -23,7 +23,9 @@ import { devSignIn, EMAIL, html, toClaim } from "./signin";
  * passes the request on with its token; this handler checks the token (access.ts), takes the
  * email from it and lets `admit` decide, as email sign-in would: an account is signed in, an
  * invited email gets its account, anyone else is told the instance is by invitation, with no
- * account made. The Worker is the gate, whatever Access's policy allows.
+ * account made. The Worker is the only gate: Access's policy lets in anyone who proves an email
+ * with a one-time PIN (tempra-dev `service/instances.md`, People), so who is invited is decided
+ * here and nowhere else.
  *
  * Local dev and tests: with DEV_SIGNIN=1 on a loopback host, a request without a token gets a
  * small form that signs in as the email typed (POST to the same path), never anywhere else.
@@ -50,24 +52,30 @@ export function accessApp(env: Cloudflare.Env): AccessApp {
 
 /**
  * What `admit` needs of the account layer: whether an email may come in, its account (made when
- * it has none), and a session for it.
+ * it has none), whether that account may be used (not suspended), and a session for it.
  */
 export interface Door {
   mayJoin(email: string): Promise<boolean>;
   user(email: string): Promise<User>;
+  active(user: User): Promise<boolean>;
   session(user: User): Promise<string>;
 }
 
-export type Admitted = { ok: true; user: User; secret: string } | { ok: false; why: "not invited" };
+export type Admitted =
+  | { ok: true; user: User; secret: string }
+  | { ok: false; why: "not invited" | "suspended" };
 
 /**
  * Who may come in for an email Access verified, by the instance's one rule (TEMPRA-244,
  * `Accounts.mayJoin`): someone with an account is signed in; an email on the invite list gets its
- * account and is signed in; anyone else is refused, and nothing is made.
+ * account and is signed in; anyone else is refused, and nothing is made. A suspended account is
+ * refused too, with no session: one would be refused on its first request, and the browser would
+ * go round through Access again.
  */
 export async function admit(email: string, door: Door): Promise<Admitted> {
   if (!(await door.mayJoin(email))) return { ok: false, why: "not invited" };
   const user = await door.user(email);
+  if (!(await door.active(user))) return { ok: false, why: "suspended" };
   return { ok: true, user, secret: await door.session(user) };
 }
 
@@ -78,6 +86,7 @@ export function accountsDoor(
   return {
     mayJoin: (email) => d.accounts.mayJoin(email),
     user: (email) => d.accounts.user(email),
+    active: async (user) => (await d.accounts.account(user.id)) !== null,
     session: (user) => d.sessions.create(user.id, userAgent),
   };
 }
@@ -134,6 +143,15 @@ ${error ? `<p class="notice error" role="alert">${esc(error)}</p>` : ""}<form me
 async function enter(c: C, d: Deps, email: string, next: string): Promise<Response> {
   const got = await admit(email, accountsDoor(d, c.req.header("User-Agent") ?? null));
   if (got.ok) return signedInTo(got.secret, next);
+  console.log(JSON.stringify({ access_refused: got.why }));
+  if (got.why === "suspended") {
+    return page(
+      "Account suspended",
+      `The account for ${email} is suspended on this instance. Ask its owner.`,
+      403,
+      anotherEmail(accessApp(c.env)),
+    );
+  }
   return page(
     "By invitation",
     `This instance is by invitation, and ${email} has not been invited. Ask its owner to invite you.`,

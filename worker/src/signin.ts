@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import type { User } from "./accounts";
 import type { Deps } from "./app";
+import { EMAIL } from "./claim-owner";
 import { sendNow } from "./mail-queue";
 import { renderMail } from "./mail-template";
 import {
@@ -147,7 +148,8 @@ function sameOrigin(c: C): boolean {
   return fromThisSite(c.req.raw);
 }
 
-export const EMAIL = /^[^\s@]+@[^\s@]+$/;
+/** An email address's shape (claim-owner.ts, which the claim shares with the instance CLI). */
+export { EMAIL };
 
 /** Where everyone goes while the instance has no owner (claim.ts). */
 export const toClaim = () =>

@@ -1,8 +1,9 @@
 import { type AgentKey, agentId } from "./agents";
 import { hashToken, newTokenSecret } from "./auth";
+import { claimInstance, findOrMakeUser, humanActor, NoFreeHandle, type Sql } from "./claim-owner";
 import { sha256Hex } from "./format/hash";
 import { normalizeDir } from "./format/paths";
-import { checkHandle, HANDLE_HOLD_DAYS, handleFromEmail } from "./handles";
+import { checkHandle, HANDLE_HOLD_DAYS } from "./handles";
 import { LIMITS, overLimit } from "./limits";
 import { StoreError } from "./store/errors";
 
@@ -486,54 +487,47 @@ export interface ActivityCounts {
   agents: Windows;
 }
 
-/** The ledger actor of a person: `human:<handle>` (spec: Auth, identity and actors). */
-export const humanActor = (handle: string) => `human:${handle}`;
+export { humanActor } from "./claim-owner";
 
 export { checkHandle } from "./handles";
 
 /** The oldest release time a hold still counts from. */
 const holdCutoff = () => new Date(Date.now() - HANDLE_HOLD_DAYS * 86_400_000).toISOString();
 
+/** D1 as the shared claim code runs SQL (claim-owner.ts). */
+function d1Sql(db: D1Database): Sql {
+  return {
+    async all<T>(sql: string, params: unknown[]) {
+      return (
+        (
+          await db
+            .prepare(sql)
+            .bind(...params)
+            .all<T>()
+        ).results ?? []
+      );
+    },
+    async run(sql: string, params: unknown[]) {
+      return (
+        await db
+          .prepare(sql)
+          .bind(...params)
+          .run()
+      ).meta.changes;
+    },
+  };
+}
+
 export function d1Accounts(db: D1Database): Accounts {
-  const byEmail = (email: string) =>
-    db
-      .prepare("SELECT id, email, actor, handle, theme, name FROM users WHERE email = ?")
-      .bind(email)
-      .first<User>();
+  const sql = d1Sql(db);
   const self: Accounts = {
     async user(email) {
-      const found = await byEmail(email);
-      if (found) return found;
-      const base = handleFromEmail(email);
-      for (let n = 1; n <= 20; n++) {
-        const handle = n === 1 ? base : `${base}-${n}`;
-        const user = {
-          id: `user_${crypto.randomUUID()}`,
-          email,
-          actor: humanActor(handle),
-          handle,
-        };
-        // Ignored when the email (a concurrent sign-up) or the handle is taken or held.
-        const r = await db
-          .prepare(
-            `INSERT OR IGNORE INTO users (id, email, actor, handle, created)
-             SELECT ?1, ?2, ?3, ?4, ?5
-             WHERE NOT EXISTS (SELECT 1 FROM handle_holds WHERE handle = ?4 AND released > ?6)`,
-          )
-          .bind(
-            user.id,
-            user.email,
-            user.actor,
-            user.handle,
-            new Date().toISOString(),
-            holdCutoff(),
-          )
-          .run();
-        if (r.meta.changes) return user;
-        const raced = await byEmail(email);
-        if (raced) return raced;
+      try {
+        return (await findOrMakeUser(sql, email)) as User;
+      } catch (e) {
+        if (e instanceof NoFreeHandle) throw new StoreError(500, "internal", e.message);
+        throw e;
       }
-      throw new StoreError(500, "internal", "Could not find a free handle.");
     },
     async mayJoin(email) {
       // One query: an account (suspension is checked at sign-in's end) or the invite list.
@@ -556,18 +550,8 @@ export function d1Accounts(db: D1Database): Accounts {
       };
     },
     async claim(raw) {
-      const email = raw.trim().toLowerCase();
-      if ((await self.instance()).owner) return null;
-      const user = await self.user(email);
-      // Taken only while nobody holds it, in one statement, so two claims cannot both win.
-      const r = await db
-        .prepare(
-          `INSERT INTO instance (id, owner, claimed) VALUES (1, ?1, ?2)
-           ON CONFLICT (id) DO UPDATE SET owner = ?1, claimed = ?2 WHERE instance.owner IS NULL`,
-        )
-        .bind(user.id, new Date().toISOString())
-        .run();
-      return r.meta.changes ? user : null;
+      // The same claim the instance CLI makes when `tempra setup` is given the owner's email.
+      return (await claimInstance(sql, raw)) as User | null;
     },
     async mayCreateLibraries(userId) {
       const row = await db
