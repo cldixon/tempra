@@ -503,6 +503,11 @@ describe("changing the email (v2 spec: A3)", () => {
       to: "owner@example.com",
       subject: "Your Tempra email changed",
     });
+    // The owner's own notice names nobody to write to, and no hosted service.
+    expect(s.outbox.at(-1)?.text).toContain(
+      "Didn't change it? This address no longer signs in to your account.",
+    );
+    expect(s.outbox.at(-1)?.text).not.toContain("tempra.dev");
     // The account is the same; it signs in with the new address now.
     expect((await s.accounts.user("new@example.org")).id).toBe("user_1");
     expect(

@@ -11,7 +11,7 @@ import type { Deps } from "./app";
 import { esc, messageBody, type Onward } from "./oauth/pages";
 import { fromThisSite } from "./origin";
 import { readCookie, SESSION_COOKIE, safeNext, sessionCookie } from "./session";
-import { devSignIn, EMAIL, html, toClaim } from "./signin";
+import { devSignIn, EMAIL, html, NOT_INVITED, toClaim } from "./signin";
 
 /**
  * Sign-in through Cloudflare Access (TEMPRA-246, tempra-dev `service/accounts.md`). When an
@@ -22,7 +22,7 @@ import { devSignIn, EMAIL, html, toClaim } from "./signin";
  * `/sign-in` sends the browser here, keeping `next`. Access signs the person in at the edge and
  * passes the request on with its token; this handler checks the token (access.ts), takes the
  * email from it and lets `admit` decide, as email sign-in would: an account is signed in, an
- * invited email gets its account, anyone else is told the instance is by invitation, with no
+ * invited email gets its account, anyone else is told the email has no invitation, with no
  * account made. The Worker is the only gate: Access's policy lets in anyone who proves an email
  * with a one-time PIN (tempra-dev `service/instances.md`, People), so who is invited is decided
  * here and nowhere else.
@@ -139,7 +139,7 @@ ${error ? `<p class="notice error" role="alert">${esc(error)}</p>` : ""}<form me
   );
 }
 
-/** Lets the verified email in, or says the instance is by invitation. */
+/** Lets the verified email in, or says the email has no invitation (NOT_INVITED). */
 async function enter(c: C, d: Deps, email: string, next: string): Promise<Response> {
   const got = await admit(email, accountsDoor(d, c.req.header("User-Agent") ?? null));
   if (got.ok) return signedInTo(got.secret, next);
@@ -152,12 +152,7 @@ async function enter(c: C, d: Deps, email: string, next: string): Promise<Respon
       anotherEmail(accessApp(c.env)),
     );
   }
-  return page(
-    "By invitation",
-    `This instance is by invitation, and ${email} has not been invited. Ask its owner to invite you.`,
-    403,
-    anotherEmail(accessApp(c.env)),
-  );
+  return page(NOT_INVITED.title, NOT_INVITED.message(email), 403, anotherEmail(accessApp(c.env)));
 }
 
 /**

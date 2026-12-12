@@ -13,13 +13,16 @@ import { ORIGIN, setup } from "./harness";
 type S = ReturnType<typeof setup>;
 const form = (fields: Record<string, string>) => new URLSearchParams(fields);
 
-function post(s: S, path: string, fields: Record<string, string>, origin = ORIGIN) {
-  return s.anon.request(path, {
+/** A form post; settles what it left running, since a sign-in link is mailed after the answer. */
+async function post(s: S, path: string, fields: Record<string, string>, origin = ORIGIN) {
+  const r = await s.anon.request(path, {
     method: "POST",
     headers: { Origin: origin },
     body: form(fields),
     redirect: "manual",
   });
+  await s.settled();
+  return r;
 }
 
 /** Asks for a link; returns the secret and `next` from the email that was sent. */
@@ -378,12 +381,15 @@ describe("same-site posts, as browsers send them", () => {
 });
 
 describe("who may sign in (TEMPRA-244: no sign-up, no waitlist)", () => {
-  const ask = (s: S, email: string) =>
-    s.anon.request("/sign-in", {
+  const ask = async (s: S, email: string) => {
+    const r = await s.anon.request("/sign-in", {
       method: "POST",
       headers: { Origin: ORIGIN },
       body: new URLSearchParams({ email, next: "/" }),
     });
+    await s.settled();
+    return r;
+  };
 
   test("existing accounts and invited emails get links; anyone else gets the same page and nothing", async () => {
     const s = setup();
@@ -396,7 +402,6 @@ describe("who may sign in (TEMPRA-244: no sign-up, no waitlist)", () => {
     }
     // One answer for all three: the page tells nothing about lists or accounts.
     expect(answers.size).toBe(1);
-    await new Promise((r) => setTimeout(r, 10));
     expect(s.outbox.map((m) => m.to)).toEqual(["owner@example.com", "friend@example.com"]);
     // Nothing is kept of the stranger: no link, no account, no waitlist row.
     expect(
@@ -442,6 +447,94 @@ describe("who may sign in (TEMPRA-244: no sign-up, no waitlist)", () => {
     expect(
       s.db.query("SELECT COUNT(*) AS n FROM users WHERE email = 'friend@example.com'").get(),
     ).toEqual({ n: 0 });
+  });
+
+  test("the sign-in page: a private instance, by invitation from its owner, and nothing else", async () => {
+    const s = setup();
+    const r = await s.anon.request("/sign-in");
+    const html = await r.text();
+    expect(r.status).toBe(200);
+    expect(html).toContain("<h1>Sign in</h1>");
+    expect(html).toContain(
+      "This is a private Tempra instance. Access is by invitation from its owner.",
+    );
+    expect(html).toContain('<meta name="robots" content="noindex">');
+    expect(r.headers.get("X-Robots-Tag")).toBe("noindex");
+    for (const word of ["request", "join", "sign up", "sign-up", "waitlist", "@tempra.dev"]) {
+      expect([word, html.toLowerCase().includes(word)]).toEqual([word, false]);
+    }
+  });
+
+  test("an invited email answers before its mail goes, so it takes no longer than a stranger's", async () => {
+    const s = setup();
+    invite(s, "slow@example.com");
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const mailer = s.deps.mailer;
+    s.deps.mailer = {
+      async send(msg) {
+        await held;
+        await mailer?.send(msg);
+      },
+    };
+    const r = await s.anon.request("/sign-in", {
+      method: "POST",
+      headers: { Origin: ORIGIN },
+      body: new URLSearchParams({ email: "slow@example.com", next: "/" }),
+    });
+    // Answered while the mail is still held back.
+    expect(r.status).toBe(200);
+    expect(await r.text()).toContain("<h1>Check your email</h1>");
+    expect(s.outbox).toHaveLength(0);
+    release();
+    await s.settled();
+    expect(s.outbox.map((m) => m.to)).toEqual(["slow@example.com"]);
+  });
+
+  test("a failed send answers as every other address does", async () => {
+    const s = setup();
+    invite(s, "friend@example.com");
+    s.deps.mailer = {
+      async send() {
+        throw new Error("mail down");
+      },
+    };
+    const errors: unknown[] = [];
+    const log = console.error;
+    console.error = (...a: unknown[]) => errors.push(a);
+    try {
+      const pages = new Set<string>();
+      for (const email of ["friend@example.com", "stranger@example.com"]) {
+        const r = await ask(s, email);
+        expect([email, r.status]).toEqual([email, 200]);
+        pages.add((await r.text()).replaceAll(email, "EMAIL"));
+      }
+      expect(pages.size).toBe(1);
+      // Said in the logs instead.
+      expect(JSON.stringify(errors)).toContain("mail_failed");
+    } finally {
+      console.error = log;
+    }
+  });
+
+  test("a link used once its email is no longer invited: no invitation, and nothing of the owner", async () => {
+    const s = setup();
+    invite(s, "gone@example.com");
+    await ask(s, "gone@example.com");
+    const t = new URL(
+      /https?:\/\/\S+/.exec(s.outbox.at(-1)?.text ?? "")?.[0] ?? "",
+    ).searchParams.get("t");
+    s.db.run("DELETE FROM invites");
+    const r = await post(s, "/sign-in/link", { t: t ?? "", next: "/" });
+    const html = await r.text();
+    expect(r.status).toBe(403);
+    expect(html).toContain("<h1>No invitation</h1>");
+    expect(html).toContain(
+      "gone@example.com has no invitation to this private Tempra instance. Invitations come from its owner.",
+    );
+    expect(html).not.toContain("owner@example.com");
   });
 
   test("/request-access is gone", async () => {

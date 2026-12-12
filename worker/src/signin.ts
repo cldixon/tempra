@@ -144,6 +144,16 @@ export function html(
   });
 }
 
+/** The request's `waitUntil`, where it has one (not under Hono's own test client). */
+function afterResponse(c: C): ((p: Promise<unknown>) => void) | null {
+  try {
+    const ctx = c.executionCtx;
+    return (p) => ctx.waitUntil(p);
+  } catch {
+    return null;
+  }
+}
+
 function sameOrigin(c: C): boolean {
   return fromThisSite(c.req.raw);
 }
@@ -158,15 +168,31 @@ export const toClaim = () =>
 const SIGN_IN = { href: "/sign-in", label: "Go to sign in" };
 
 /**
- * The one way in (TEMPRA-284, TEMPRA-287, tempra-dev `decisions/one-way-in.md`): "Sign in to
- * Tempra", for everyone this instance knows; the page never says who that is.
+ * The one way in (TEMPRA-284, TEMPRA-287, tempra-dev `decisions/one-way-in.md`), and all a
+ * stranger sees of an instance: a private Tempra, by invitation from its owner. It names no owner,
+ * member, library or title, and offers no way to ask for access.
  */
-const SIGN_IN_TITLE = "Sign in to Tempra";
+const SIGN_IN_TITLE = "Sign in";
+
+/** The sign-in page's lead: what this is, and how anyone gets in. */
+export const PRIVATE_LEAD =
+  "This is a private Tempra instance. Access is by invitation from its owner.";
+
+/**
+ * The refusal once a stranger has proved an email (here and access-signin.ts): only that the
+ * email has no invitation, and where invitations come from; never who that is.
+ */
+export const NOT_INVITED = {
+  title: "No invitation",
+  message: (email: string) =>
+    `${email} has no invitation to this private Tempra instance. Invitations come from its owner.`,
+};
 
 function signInForm(next: string, opts: { email?: string; error?: string } = {}) {
   const err = opts.error ? alertNotice("email-error", opts.error) : "";
   return `<h1>${SIGN_IN_TITLE}</h1>
-<p class="public-lead">Enter your email. If you have been invited here, we'll send you a sign-in link and code.</p>
+<p class="public-lead">${PRIVATE_LEAD}</p>
+<p>Enter the email you were invited with, and we'll send you a sign-in link and code.</p>
 ${err}<form method="post" action="/sign-in" class="stack">
 <input type="hidden" name="next" value="${esc(next)}">
 <label class="field">Email
@@ -288,13 +314,13 @@ const couldNotSend = (back: string) =>
 async function finishSignIn(c: C, d: Deps, email: string, next: string): Promise<Response> {
   if (!(await d.accounts.mayJoin(email))) {
     return html(
-      messageBody("Not invited", "This address cannot sign in here.", {
+      messageBody(NOT_INVITED.title, NOT_INVITED.message(email), {
         href: "/sign-in",
         label: "Back to sign in",
       }),
       403,
       {},
-      "Not invited",
+      NOT_INVITED.title,
     );
   }
   const user = await d.accounts.user(email);
@@ -372,9 +398,23 @@ export function registerSignInRoutes<E extends AppEnv>(
     let sent: { shown: string; code?: string } = { shown: "" };
     // Only an account or an invited email is sent anything; nobody else is stored or told.
     if (await d.accounts.mayJoin(email)) {
-      const mailed = await mailSignInLink(c as unknown as C, d, email, next);
-      if (mailed === null) return couldNotSend(`/sign-in?next=${encodeURIComponent(next)}`);
-      sent = mailed;
+      const mail = mailSignInLink(c as unknown as C, d, email, next);
+      const later = afterResponse(c as unknown as C);
+      if (later && !devSignIn(c.req.raw, c.env)) {
+        // The link is made and mailed after the answer, so an invited email takes no longer to
+        // answer than an unknown one. A failed send is logged (sendLink), not shown: saying so
+        // would tell a stranger the address is invited.
+        later(
+          mail.catch((e) =>
+            console.error(JSON.stringify({ mail_failed: "sign-in link", error: String(e) })),
+          ),
+        );
+      } else {
+        // Local dev shows the link on the page, so it waits for it.
+        const mailed = await mail;
+        if (mailed === null) return couldNotSend(`/sign-in?next=${encodeURIComponent(next)}`);
+        sent = mailed;
+      }
     }
     // The same answer whether the email has an account, is invited, is unknown, or asked too
     // often: the page reveals none of it.

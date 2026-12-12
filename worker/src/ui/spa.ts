@@ -26,6 +26,7 @@ export function spaShell(
   const html = `<!doctype html>
 <html lang="en"${theme}><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
 <title>Tempra</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="${designHref}">
@@ -48,6 +49,8 @@ export function spaShell(
       ].join("; "),
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
+      // An instance is private: out of search engines, as robots.txt and the server pages say.
+      "X-Robots-Tag": "noindex",
       "Referrer-Policy": "same-origin",
       "Cache-Control": "no-store",
     },

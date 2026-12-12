@@ -143,6 +143,9 @@ describe("the app's pages (TEMPRA-9)", () => {
       readFileSync(Bun.resolveSync("@tempra/design/mark.svg", import.meta.dir), "utf8"),
     );
     expect(headers).toContain("/mark.svg\n  Cache-Control: public, max-age=86400");
+    // An instance is private: crawlers are asked to keep out, and every file says noindex.
+    expect(readFileSync(join(PUBLIC, "robots.txt"), "utf8")).toBe("User-agent: *\nDisallow: /\n");
+    expect(headers).toContain("/*\n  X-Robots-Tag: noindex");
   });
 
   test("the Worker's config serves the app's dist/public/ as its assets", async () => {

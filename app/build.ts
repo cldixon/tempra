@@ -52,7 +52,18 @@ export const HEADERS = `/_app/*
 /mark.svg
   Cache-Control: public, max-age=86400
   X-Content-Type-Options: nosniff
+/robots.txt
+  Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
+/*
+  X-Robots-Tag: noindex
 `;
+
+/**
+ * An instance is private (tempra-dev `service/accounts.md`, What a stranger sees): nothing of it
+ * belongs in a search engine. The pages say `noindex` too; this keeps crawlers from asking.
+ */
+export const ROBOTS = "User-agent: *\nDisallow: /\n";
 
 /**
  * dist/app.ts for an entry and its chunks. `hash` is the one in the entry's file name (Vite's
@@ -83,8 +94,8 @@ export const chunks: string[] = ${JSON.stringify(Object.keys(chunks))};
 
 /**
  * Writes dist/public/ afresh: the entry and its chunks under _app/, the design stylesheet at its
- * hashed name and every font it names under _design/, the icon and `_headers`. Afresh, so files
- * from an earlier build are never uploaded with this one.
+ * hashed name and every font it names under _design/, the icon, robots.txt and `_headers`.
+ * Afresh, so files from an earlier build are never uploaded with this one.
  */
 export function writePublic(entry: { file: string; code: string }, chunks: Record<string, string>) {
   rmSync(PUBLIC, { recursive: true, force: true });
@@ -108,6 +119,7 @@ export function writePublic(entry: { file: string; code: string }, chunks: Recor
     join(PUBLIC, "mark.svg"),
     readFileSync(Bun.resolveSync("@tempra/design/mark.svg", ROOT)),
   );
+  writeFileSync(join(PUBLIC, "robots.txt"), ROBOTS);
   writeFileSync(join(PUBLIC, "_headers"), HEADERS);
 }
 

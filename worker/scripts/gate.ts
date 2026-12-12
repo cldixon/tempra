@@ -5547,10 +5547,34 @@ async function bringIn(email: string, create: boolean): Promise<string[]> {
 }
 
 /**
+ * What a stranger sees of the instance (tempra-dev `service/accounts.md`): the sign-in page says
+ * it is a private Tempra instance by invitation, names nobody on it, and is kept out of search
+ * engines (the page, its headers and robots.txt, a static asset cf dev serves).
+ */
+async function privateToStrangers(): Promise<string[]> {
+  const problems: string[] = [];
+  const page = await fetch(`${base}/sign-in`, { redirect: "manual" });
+  const html = await page.text();
+  if (page.status !== 200 || !html.includes("This is a private Tempra instance.")) {
+    problems.push(`signed-out /sign-in: ${page.status}, not the private instance's page`);
+  }
+  if (html.includes("dev@localhost") || html.includes('"dev"')) {
+    problems.push("signed-out /sign-in names the owner");
+  }
+  if (page.headers.get("X-Robots-Tag") !== "noindex") problems.push("/sign-in is not noindex");
+  const robots = await fetch(`${base}/robots.txt`);
+  const said = await robots.text();
+  if (robots.status !== 200 || !said.includes("Disallow: /")) {
+    problems.push(`/robots.txt: ${robots.status} ${JSON.stringify(said.slice(0, 80))}`);
+  }
+  return problems;
+}
+
+/**
  * Sign-in through Cloudflare Access (TEMPRA-246). With email sign-in the Access path is a 404.
  * Then the same instance again with SIGNIN=access in its .dev.vars: `/sign-in` sends the browser
  * to the Access path, where local dev's form stands in for Access; an account the owner brought
- * in is signed in, a stranger is told the instance is by invitation, and signing out ends the
+ * in is signed in, a stranger is told the email has no invitation, and signing out ends the
  * session. Stops the gate's first cf dev, so it runs last.
  */
 async function accessSignIn(): Promise<string[]> {
@@ -5558,6 +5582,7 @@ async function accessSignIn(): Promise<string[]> {
   const ACCESS = "/sign-in/access";
   const off = await fetch(`${base}${ACCESS}`, { redirect: "manual" });
   if (off.status !== 404) problems.push(`with email sign-in, ${ACCESS} answers ${off.status}`);
+  problems.push(...(await privateToStrangers()));
   problems.push(...(await bringIn("access@localhost", false)));
 
   stopDev();
@@ -5614,8 +5639,11 @@ async function accessSignIn(): Promise<string[]> {
     }
     const stranger = await enter("nobody@localhost");
     const said = await stranger.text();
-    if (stranger.status !== 403 || !said.includes("By invitation")) {
+    if (stranger.status !== 403 || !said.includes("has no invitation to this private Tempra")) {
       problems.push(`a stranger through the Access path: ${stranger.status}`);
+    }
+    if (said.includes("dev@localhost") || said.includes("access@localhost")) {
+      problems.push("a stranger's refusal names someone on the instance");
     }
     if (sessionOf(stranger)) problems.push("a stranger was given a session");
   } finally {

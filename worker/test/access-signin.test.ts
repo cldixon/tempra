@@ -3,7 +3,7 @@ import { ACCESS_PATH, admit, type Door } from "../src/access-signin";
 import type { User } from "../src/accounts";
 import { SESSION_COOKIE } from "../src/session";
 import { AUD, claims, signer, TEAM } from "./access-jwt";
-import { ORIGIN, setup } from "./harness";
+import { ORIGIN, OWNER, setup } from "./harness";
 
 type S = ReturnType<typeof setup>;
 
@@ -87,7 +87,7 @@ describe("the Worker is the only gate: Access lets in anyone with a PIN", () => 
       const r = await viaAccess(s, await token(email));
       expect([email, r.status]).toEqual([email, 403]);
       expect(r.headers.get("Set-Cookie")).toBeNull();
-      expect(await r.text()).toContain("By invitation");
+      expect(await r.text()).toContain("<h1>No invitation</h1>");
       expect(users(s, email)).toBe(0);
     }
   });
@@ -203,7 +203,15 @@ describe("sign-in through Cloudflare Access (TEMPRA-246)", () => {
     expect(r.status).toBe(403);
     expect(r.headers.get("Set-Cookie")).toBeNull();
     const html = await r.text();
-    expect(html).toContain("By invitation");
+    // Only that this email has no invitation, and where invitations come from: nothing of who
+    // owns the instance or what is on it.
+    expect(html).toContain("<h1>No invitation</h1>");
+    expect(html).toContain(
+      "eve@example.com has no invitation to this private Tempra instance. Invitations come from its owner.",
+    );
+    for (const leak of [OWNER.email, `@${OWNER.handle}`, "demo", "request", "join", "waitlist"]) {
+      expect([leak, html.includes(leak)]).toEqual([leak, false]);
+    }
     expect(html).toContain(`https://${TEAM}/cdn-cgi/access/logout`);
     expect(users(s, "eve@example.com")).toBe(0);
   });

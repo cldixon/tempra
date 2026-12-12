@@ -2004,8 +2004,13 @@ async function exportTar(
   });
 }
 
-const badUpload = () =>
-  new StoreError(403, "bad_upload", "This upload link is invalid or has expired.");
+/**
+ * Word for word the library's own refusal (store.ts `openUpload`), so a link naming no library
+ * reads the same as a bad link to one that exists.
+ */
+const BAD_UPLOAD =
+  "This upload link is invalid or has expired. Ask for a new one with prepare_upload.";
+const badUpload = () => new StoreError(403, "bad_upload", BAD_UPLOAD);
 
 /** An upload link's token, checked against the library it names; not spent. */
 export async function openUploadGrant(
@@ -2076,7 +2081,7 @@ export async function receiveUpload(
  */
 async function uploaderNow(d: Deps, t: TokenInfo): Promise<TokenInfo> {
   const ref = await d.accounts.libraryByDoId(t.library.do_id);
-  if (!ref) throw new StoreError(403, "bad_upload", "This upload link is invalid or has expired.");
+  if (!ref) throw badUpload();
   // Tokens minted before creators were recorded act for the owner.
   if (!t.created_by) return t;
   const gone = new StoreError(
