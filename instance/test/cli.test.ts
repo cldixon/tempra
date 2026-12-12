@@ -101,6 +101,10 @@ function fakeCloudflare(a: Account = {}) {
       ready?: boolean;
     }[],
     kv: [...(a.kv ?? [])],
+    /** The Queues a Worker consumes, as a deploy leaves them. */
+    consumers: [] as { consumer_id: string; queue_id: string; script: string }[],
+    /** Object keys in the instance's bucket. */
+    objects: [] as string[],
     versions: [] as { id: string; annotations: Record<string, string> }[],
     team: a.team === undefined ? "acme.cloudflareaccess.com" : a.team,
     idps: [...(a.idps ?? [{ id: "otp", type: "onetimepin" }])],
@@ -150,7 +154,16 @@ function fakeCloudflare(a: Account = {}) {
       if (!w) throw new Error("cf workers get exited 1: [10007] This Worker does not exist");
       return JSON.stringify({ id: `w-${w.name}`, ...w });
     }
+    // cf's deletes stop to ask without --force.
+    if (/ (delete|bulk-delete)( |$)/.test(` ${j}`) && !args.includes("--force")) {
+      throw new Error(`cf ${j} asked for confirmation (pass --force)`);
+    }
     if (on("workers delete")) {
+      if (state.consumers.length) {
+        throw new Error(
+          "cf workers delete exited 1: [10064] Cannot delete this Worker as it is a consumer for a Queue.",
+        );
+      }
       state.workers = state.workers.filter((x) => x.name !== args[2]);
       events.push(`delete worker ${args[2]}`);
       return "{}";
@@ -214,12 +227,26 @@ function fakeCloudflare(a: Account = {}) {
       events.push(`delete d1 ${args[2]}`);
       return "{}";
     }
-    if (on("r2 objects bulk-delete")) {
-      events.push(`empty bucket ${args[args.indexOf("--bucket-name") + 1]}`);
-      return JSON.stringify({ id: "job1", status: "RUNNING" });
+    if (on("queues consumers list")) {
+      const queue = args[args.indexOf("--queue-id") + 1];
+      return JSON.stringify(state.consumers.filter((c) => c.queue_id === queue));
     }
-    if (on("r2 buckets jobs get")) return JSON.stringify({ id: "job1", status: "COMPLETED" });
+    if (on("queues consumers delete")) {
+      state.consumers = state.consumers.filter((c) => c.consumer_id !== args[3]);
+      events.push(`delete consumer ${args[3]}`);
+      return "{}";
+    }
+    if (on("r2 objects list")) return JSON.stringify(state.objects.map((key) => ({ key })));
+    if (on("r2 objects bulk-delete")) {
+      // cf cannot send the bodyless delete-everything form.
+      if (!args.includes("--body")) throw new Error("--body is required for this command.");
+      const keys = JSON.parse(args[args.indexOf("--body") + 1] ?? "[]") as string[];
+      state.objects = state.objects.filter((k) => !keys.includes(k));
+      events.push(`empty bucket ${args[args.indexOf("--bucket-name") + 1]}`);
+      return "{}";
+    }
     if (on("r2 buckets delete")) {
+      if (state.objects.length) throw new Error("cf r2 buckets delete exited 1: [10008] not empty");
       state.buckets = state.buckets.filter((b) => b !== args[3]);
       events.push(`delete bucket ${args[3]}`);
       return "{}";
@@ -1430,6 +1457,12 @@ describe("destroy", () => {
       ],
     });
     expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    // What a deploy and some use leave behind: the Worker consumes its Queues, the bucket has files.
+    h.cloud.state.consumers.push(
+      { consumer_id: "c1", queue_id: "q-acme-docs-sweep", script: "acme-docs" },
+      { consumer_id: "c2", queue_id: "q-acme-docs-agent", script: "acme-docs" },
+    );
+    h.cloud.state.objects.push("blobs/a", "blobs/b");
     h.logs.length = 0;
     h.cloud.events.length = 0;
     return h;
@@ -1453,8 +1486,13 @@ describe("destroy", () => {
     }
     expect(out).toContain("It keeps: the Zero Trust organization");
     expect(h.asked.at(-1)?.q).toContain("Type the Worker's name, acme-docs");
-    // The Worker first; nothing that is not the instance's.
-    expect(h.cloud.events[0]).toBe("delete worker acme-docs");
+    // Its Queue consumers, then the Worker; nothing that is not the instance's.
+    expect(h.cloud.events.slice(0, 3)).toEqual([
+      "delete consumer c1",
+      "delete consumer c2",
+      "delete worker acme-docs",
+    ]);
+    expect(h.cloud.state.objects).toEqual([]);
     expect(h.cloud.events).toContain("empty bucket acme-docs-blobs");
     expect(h.cloud.events).toContain("delete bucket acme-docs-blobs");
     expect(h.cloud.events.join(" ")).not.toMatch(/other|kv2/);

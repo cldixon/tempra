@@ -341,7 +341,9 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
     doomed.push({
       what: `the Worker ${d.name}, with every library's pages, history and comments (its Durable Objects)`,
       remove: async () => {
-        await cf(["workers", "delete", d.name]);
+        // Cloudflare refuses to delete a Worker that still consumes a Queue.
+        await removeConsumers(ctx, d.name);
+        await cf(["workers", "delete", d.name, "--force"]);
       },
     });
   }
@@ -352,7 +354,7 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
       doomed.push({
         what: `the Access application for ${app.domain || d.name}`,
         remove: async () => {
-          await cf(["zero-trust", "access", "applications", "delete", app.id]);
+          await cf(["zero-trust", "access", "applications", "delete", app.id, "--force"]);
         },
       });
     }
@@ -361,7 +363,7 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
       doomed.push({
         what: `the Access policy "${d.name}: sign-in"`,
         remove: async () => {
-          await cf(["zero-trust", "access", "policies", "delete", policy.id]);
+          await cf(["zero-trust", "access", "policies", "delete", policy.id, "--force"]);
         },
       });
     }
@@ -374,7 +376,7 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
       doomed.push({
         what: `the Queue ${q.name}`,
         remove: async () => {
-          await cf(["queues", "delete", q.id]);
+          await cf(["queues", "delete", q.id, "--force"]);
         },
       });
     }
@@ -387,7 +389,7 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
       doomed.push({
         what: `the KV namespace ${kv.title} (OAuth's clients and grants)`,
         remove: async () => {
-          await cf(["kv", "namespaces", "delete", kv.id]);
+          await cf(["kv", "namespaces", "delete", kv.id, "--force"]);
         },
       });
     }
@@ -400,7 +402,7 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
       doomed.push({
         what: `the D1 database ${d.d1.name} (accounts, invitations, tokens)`,
         remove: async () => {
-          await cf(["d1", "delete", id]);
+          await cf(["d1", "delete", id, "--force"]);
         },
       });
     }
@@ -463,38 +465,61 @@ function subdomainHost(w: WorkerInfo | null): string | null {
   return url ? new URL(url).host : null;
 }
 
-/**
- * Empties a bucket (one job that deletes every object) and deletes it. A large bucket's job runs
- * on in the background: the delete is tried for a while, then left for the next run.
- */
-async function emptyAndDeleteBucket(ctx: Ctx, name: string): Promise<void> {
-  const job = JSON.parse(
-    await ctx.cf(["r2", "objects", "bulk-delete", "--bucket-name", name, "--prefix", ""]),
-  ) as { id?: string; status?: string } | null;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    if (job?.id && job.status !== "COMPLETED") {
-      try {
-        const now = JSON.parse(
-          await ctx.cf(["r2", "buckets", "jobs", "get", job.id, "--bucket-name", name]),
-        ) as { status?: string };
-        if (now.status === "FAILED" || now.status === "CANCELLED") {
-          throw new Error(`emptying the bucket ${now.status.toLowerCase()}`);
-        }
-        if (now.status !== "COMPLETED") {
-          await Bun.sleep(5_000);
-          continue;
-        }
-        job.status = "COMPLETED";
-      } catch (e) {
-        if (/emptying/.test(String(e))) throw e;
-      }
-    }
-    try {
-      await ctx.cf(["r2", "buckets", "delete", name]);
-      return;
-    } catch (e) {
-      if (attempt === 11 || !/not empty|10008|objects/i.test(String(e))) throw e;
-      await Bun.sleep(5_000);
+/** Removes this Worker as a consumer of every Queue it consumes. */
+async function removeConsumers(ctx: Ctx, worker: string): Promise<void> {
+  const queues = JSON.parse(await ctx.cf(["queues", "list"])) as { queue_id: string }[];
+  for (const q of Array.isArray(queues) ? queues : []) {
+    const consumers = JSON.parse(
+      await ctx.cf(["queues", "consumers", "list", "--queue-id", q.queue_id]),
+    ) as { script?: string; consumer_id: string }[];
+    for (const c of Array.isArray(consumers) ? consumers : []) {
+      if (c.script !== worker) continue;
+      await ctx.cf([
+        "queues",
+        "consumers",
+        "delete",
+        c.consumer_id,
+        "--queue-id",
+        q.queue_id,
+        "--force",
+      ]);
     }
   }
+}
+
+/** How many objects one bulk delete takes. */
+const DELETE_BATCH = 500;
+
+/**
+ * Empties a bucket and deletes it: its objects are listed and deleted by key, a page at a time,
+ * until none are left (cf's bulk delete takes a list of keys; its delete-everything form needs a
+ * request without a body, which cf cannot send).
+ */
+async function emptyAndDeleteBucket(ctx: Ctx, name: string): Promise<void> {
+  for (let page = 0; page < 10_000; page++) {
+    const objects = JSON.parse(
+      await ctx.cf([
+        "r2",
+        "objects",
+        "list",
+        "--bucket-name",
+        name,
+        "--per-page",
+        String(DELETE_BATCH),
+      ]),
+    ) as { key: string }[];
+    const keys = (Array.isArray(objects) ? objects : []).map((o) => o.key);
+    if (keys.length === 0) break;
+    await ctx.cf([
+      "r2",
+      "objects",
+      "bulk-delete",
+      "--bucket-name",
+      name,
+      "--body",
+      JSON.stringify(keys),
+      "--force",
+    ]);
+  }
+  await ctx.cf(["r2", "buckets", "delete", name, "--force"]);
 }
