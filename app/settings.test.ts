@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import AccountMenu from "./src/AccountMenu.svelte";
 import AccountSettingsSidebar from "./src/AccountSettingsSidebar.svelte";
 import { cache } from "./src/api";
+import Account from "./src/pages/Account.svelte";
 import { chosenLibrary } from "./src/pages/account";
 import ConnectSteps from "./src/pages/ConnectSteps.svelte";
 import Instance from "./src/pages/Instance.svelte";
@@ -9,7 +10,7 @@ import Invitations from "./src/pages/Invitations.svelte";
 import { invitedWords, mailOn } from "./src/pages/instance";
 import { slugFrom } from "./src/pages/libraries";
 import Members from "./src/pages/Members.svelte";
-import { exportLabel, restoreTime, versionAt } from "./src/pages/manage";
+import { exportLabel, memberInvitedWords, restoreTime, versionAt } from "./src/pages/manage";
 import Welcome from "./src/pages/Welcome.svelte";
 import { Urls } from "./src/urls";
 import { draw, settle } from "./test/dom";
@@ -188,6 +189,91 @@ describe("drawn", () => {
     expect(dialog?.querySelector("h2")?.textContent).toBe("Change @bob's access?");
     expect(text(dialog?.querySelector(".confirm-body") as Element)).toBe(
       "@bob and their agents will read and write here, from their next request.",
+    );
+    // Mail on (no `mail: false`): nothing about sending the address by hand.
+    expect(text(host)).not.toContain("sends no email");
+    expect(host.querySelector(".copy-field")).toBeNull();
+  });
+
+  test("Members on an instance with no mail: where invitations wait, and the address to send", async () => {
+    cache.drop(`members ${new Urls("ann", "notes").base}`);
+    restore = serve({
+      "/api/v1/libraries/ann/notes/members": {
+        owner: "ann",
+        role: "owner",
+        members: [],
+        invitations: [],
+        mail: false,
+      },
+      "/api/v1/libraries/ann/notes/agents": { contributors: [] },
+      "/api/v1/libraries": { libraries: [] },
+    });
+    const { host } = draw(Members, { urls: new Urls("ann", "notes"), me: "ann" });
+    await settle(10);
+    expect(text(host)).toContain(
+      "This Tempra sends no email, so an invitation waits in the person's notifications until they next sign in.",
+    );
+    expect(host.querySelector(".copy-field code")?.textContent).toBe(`${location.origin}/`);
+  });
+
+  test("what Members says after an invitation, with mail and without", () => {
+    expect(memberInvitedWords({ sent: "invited", handle: "bob" }, true)).toBe(
+      "Invited @bob. They accept it from their notifications.",
+    );
+    expect(memberInvitedWords({ sent: "invited", handle: "bob" }, false)).toBe(
+      "Invited @bob. This Tempra sends no email: they see the invitation in their notifications when they next sign in.",
+    );
+    expect(memberInvitedWords({ sent: "if_account" }, true)).toBe(
+      "If that address has a Tempra account, they will get the invitation.",
+    );
+    expect(memberInvitedWords({ sent: "if_account" }, false)).toContain("sends no email");
+  });
+});
+
+describe("the Account page and mail (TEMPRA-245)", () => {
+  const ACCOUNT = {
+    email: "ann@example.com",
+    handle: "ann",
+    name: null,
+    actor: "human:ann",
+    theme: "system",
+    sessions: [],
+    usage: { libraries: 1, tokens: 0 },
+    limits: { libraries: 10, tokens: 20 },
+  };
+
+  test("with mail: the email changes, the switch is there; a member may delete the account", async () => {
+    cache.drop("account");
+    cache.drop("mail-prefs");
+    restore = serve({
+      "/api/v1/account": { ...ACCOUNT, mail: true, owner: false },
+      "/api/v1/account/notifications": { email: true },
+    });
+    const { host } = draw(Account, { done: null });
+    await settle(10);
+    expect(host.querySelector('input[name="email"]')).not.toBeNull();
+    expect(text(host)).toContain("Email me mentions and replies");
+    expect(text(host)).toContain("Invitations are always emailed.");
+    expect(host.querySelector('input[name="confirm"]')).not.toBeNull();
+    expect(text(host)).not.toContain("bun run destroy");
+  });
+
+  test("without mail, as the instance's owner: no email change, no switch, no account deletion", async () => {
+    cache.drop("account");
+    cache.drop("mail-prefs");
+    restore = serve({ "/api/v1/account": { ...ACCOUNT, mail: false, owner: true } });
+    const { host } = draw(Account, { done: null });
+    await settle(10);
+    expect(host.querySelector('input[name="email"]')).toBeNull();
+    expect(host.querySelector("#account-email")?.textContent).toBe("ann@example.com");
+    expect(host.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(text(host)).not.toContain("Invitations are always emailed.");
+    expect(text(host)).toContain(
+      "This Tempra sends no email, so mentions, replies and invitations show only in Notifications, the bell at the top.",
+    );
+    expect(host.querySelector('input[name="confirm"]')).toBeNull();
+    expect(text(host)).toContain(
+      "You own this Tempra, so your account stays as long as it does. To delete the whole instance, run bun run destroy in its folder.",
     );
   });
 });

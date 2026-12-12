@@ -90,6 +90,10 @@ export interface AccountData {
   }[];
   usage: { libraries: number; tokens: number };
   limits: { libraries: number; tokens: number };
+  /** Whether this instance sends mail: without it there is no email switch and no email change. */
+  mail: boolean;
+  /** Whether this is the instance's owner, whose account cannot be deleted. */
+  owner: boolean;
 }
 
 export const DONE: Record<string, string> = {

@@ -1089,8 +1089,11 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
       })),
       // The library's managed agents a comment can mention (TEMPRA-222): @tempra when it is on.
       agents: managedAgents(c.var.deps).map((a) => a.name),
-      // Pending invitations are the owner's to see.
-      ...(owner ? { invitations: await accounts.libraryInvitations(ref.id) } : {}),
+      // Pending invitations are the owner's to see, and whether an invitation is mailed: without
+      // mail (TEMPRA-245) the person finds it in their notifications when they next sign in.
+      ...(owner
+        ? { invitations: await accounts.libraryInvitations(ref.id), mail: !!c.var.deps.outbox }
+        : {}),
     });
   });
 

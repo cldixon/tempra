@@ -34,7 +34,7 @@ export async function sendInvitation(
   try {
     const secret = await d.sessions.createInvitationLink(email);
     await d.outbox.send({
-      key: mailKey("waitlist-in", email, (opts.now ?? new Date()).toISOString().slice(0, 10)),
+      key: mailKey("instance-invite", email, (opts.now ?? new Date()).toISOString().slice(0, 10)),
       kind: "invitation",
       account: email,
       to: email,

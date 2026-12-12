@@ -287,6 +287,16 @@ const ACCOUNT: Onward = { href: "/account", label: "Go to your account" };
  * person signs in (or up) with the new address by mistake. It shows the new address, which the
  * link's holder was sent, and never the account's current one unless that account is signed in.
  */
+/**
+ * The email-changed notice's last line: who to write to if the change was not theirs. That is the
+ * instance's owner, who can put the address back; the owner's own notice names nobody.
+ */
+export function emailChangedFoot(ownerEmail: string | null): string {
+  return ownerEmail
+    ? `Didn't change it? Write to ${ownerEmail}, who runs this Tempra.`
+    : "Didn't change it? This address no longer signs in to your account.";
+}
+
 function emailChangePage(
   t: string,
   link: { email: string; user: string | null } | null,
@@ -634,6 +644,9 @@ export function registerUiRoutes<E extends AppEnv>(
       }
       const old = p.user.email;
       await p.deps.accounts.setEmail(p.user.id, link.email);
+      // Who to tell if it was not them: the person who runs this Tempra, unless that is them.
+      const { owner } = await p.deps.accounts.instance();
+      const runner = owner && owner !== p.user.id ? await p.deps.accounts.account(owner) : null;
       // Tell the old address, so a takeover does not go unnoticed.
       // Queued (TEMPRA-89): nobody waits on it, and it should reach the old address.
       await p.deps.outbox
@@ -646,7 +659,7 @@ export function registerUiRoutes<E extends AppEnv>(
           ...renderMail({
             headline: "Your email changed",
             line: `Your Tempra account now signs in with ${link.email}.`,
-            foot: "Didn't change it? Sign in with the new address and change it back, or write to hello@tempra.dev.",
+            foot: emailChangedFoot(runner?.email ?? null),
           }),
         })
         .catch((e) =>
