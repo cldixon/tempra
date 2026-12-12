@@ -118,7 +118,9 @@ test("the docs are one page with the commands an owner runs", async () => {
   for (const said of [
     "{CREATE}",
     "bun run setup",
-    "bun add @tempra/instance@latest && bun run deploy",
+    "bun run update",
+    "bun run mail setup",
+    "bun run destroy",
     "bun run ci",
     "bun run secrets set ANTHROPIC_API_KEY",
     "https://<your-host>/mcp",
