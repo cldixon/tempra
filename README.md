@@ -67,10 +67,10 @@ The folder's own README lists its commands.
 
 ## Agents (MCP)
 
-The instance serves an MCP server at `/mcp` (Streamable HTTP); each connection reaches one
-library. In claude.ai and other apps, add `https://<your-host>/mcp` as a custom connector and
-choose, on the consent page, which library and what the app may do. For Claude Code and scripts,
-mint a token on the **Agents** page (`/agents`):
+The instance serves an MCP server at `/mcp` (Streamable HTTP); an app connection reaches all your
+libraries or the ones you select, and a token reaches one library. In claude.ai and other apps, add
+`https://<your-host>/mcp` as a custom connector and choose, on the consent page, which library and
+what the app may do. For Claude Code and scripts, mint a token on the **Agents** page (`/agents`):
 
 ```sh
 claude mcp add --transport http tempra https://<your-host>/mcp \

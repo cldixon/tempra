@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   IMAGE_BYTES_PER_CALL,
   imagesService,
@@ -9,10 +10,16 @@ import {
   MODEL_EDGE,
   variantKeysFor,
 } from "../src/images";
-import { INSTRUCTIONS, PDF_RESOURCE_BYTES } from "../src/mcp/server";
+import {
+  buildServer,
+  INSTRUCTIONS,
+  instructions,
+  type McpContext,
+  PDF_RESOURCE_BYTES,
+} from "../src/mcp/server";
 import { fakeRenderer } from "../src/render";
 import { readTar } from "../src/util/tar";
-import { setup } from "./harness";
+import { memoryBlobs, setup } from "./harness";
 import { base64, makePng, sample } from "./images";
 import { approve, connectApp } from "./oauth-flow";
 import { attachFile } from "./upload";
@@ -118,6 +125,72 @@ describe("MCP server", () => {
     }
   });
 
+  describe("the render tool follows the render Worker (RENDER, TEMPRA-245)", () => {
+    /** The server as the Worker builds it, with a renderer or without one. */
+    async function served(render: boolean) {
+      const ctx: McpContext = {
+        actor: "agent",
+        scope: "write",
+        tiers: "all",
+        libraries: [],
+        open: () => {
+          throw new Error("no library in this test");
+        },
+        blobs: memoryBlobs(),
+        origin: "https://docs.example.com",
+        ...(render
+          ? { render: async () => ({ svg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>" }) }
+          : {}),
+      };
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      await buildServer(ctx).connect(serverSide);
+      const client = new Client({ name: "test", version: "1.0.0" });
+      await client.connect(clientSide);
+      const tools = (await client.listTools()).tools;
+      const about = (name: string) => tools.find((t) => t.name === name)?.description ?? "";
+      const read = tools.find((t) => t.name === "read");
+      const diagrams = (read?.inputSchema.properties?.diagrams as { description?: string })
+        ?.description;
+      return {
+        names: tools.map((t) => t.name),
+        instructions: client.getInstructions() ?? "",
+        write: about("write"),
+        read: about("read"),
+        diagrams: diagrams ?? "",
+      };
+    }
+
+    test("with a renderer: `render` is offered and the instructions send agents to it", async () => {
+      const s = await served(true);
+      expect(s.names).toContain("render");
+      expect(s.instructions).toBe(INSTRUCTIONS);
+      expect(s.instructions).toContain("preview a non-trivial one with `render`");
+      expect(s.write).toContain("preview a non-trivial one with `render`");
+      expect(s.read).toContain("`diagrams: true`");
+      expect(s.diagrams).toContain("drawn as images");
+    });
+
+    test("without one: no `render`, and nothing tells agents to use it", async () => {
+      const s = await served(false);
+      expect(s.names).not.toContain("render");
+      expect(s.names).toContain("search");
+      expect(s.instructions).toBe(instructions({ render: false }));
+      for (const text of [s.instructions, s.write, s.read]) {
+        expect(text).not.toContain("`render`");
+        expect(text).not.toContain("`diagrams: true`");
+      }
+      expect(s.instructions).toContain("the number `read` takes");
+      expect(s.read).toContain("diagrams are not drawn on this instance");
+      expect(s.diagrams).toMatch(/^Unavailable here/);
+      // Everything else the instructions say is unchanged.
+      expect(
+        INSTRUCTIONS.replace(" (preview a non-trivial one with `render`)", "")
+          .replace("`render` and `read` take", "`read` takes")
+          .replace(" (`diagrams: true` for diagrams)", ""),
+      ).toBe(s.instructions);
+    });
+  });
+
   test("INSTRUCTIONS and SKILL.md tell agents the same media story (TEMPRA-160, TEMPRA-211)", () => {
     const skill = readFileSync(`${import.meta.dir}/../../skills/tempra/SKILL.md`, "utf8");
     for (const term of [
@@ -157,6 +230,10 @@ describe("MCP server", () => {
       expect(skill.toLowerCase()).toContain(term.toLowerCase());
     }
     expect(skill).not.toMatch(/base64|sha256|checksum/i);
+    // Each instance has its own host, and `render` only where it has the render service.
+    expect(skill).not.toContain("tempra.dev");
+    expect(skill).toContain("`https://<your-instance>/mcp`");
+    expect(skill).toContain("exist only where the instance has the render service");
   });
 
   test("results link each page in the app, so agents hand people URLs (TEMPRA-5)", async () => {

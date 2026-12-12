@@ -23,7 +23,7 @@ interface Props {
 }
 
 const { title, description, noindex = false, landing = false, doc = false } = Astro.props;
-// The page's one URL, with no trailing slash and no .html (pages build to terms.html; W-9).
+// The page's one URL, with no trailing slash and no .html (pages build to docs.html; W-9).
 const url = new URL(Astro.url.pathname.replace(/(index)?\.html$/, ""), Astro.site);
 ---
 
