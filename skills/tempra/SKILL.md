@@ -78,6 +78,8 @@ Gross margin equals recognized [revenue](/metrics/revenue.md) minus full COGS.[^
 
 **Diagrams** are SVG in an `svg` fence first (below): you choose the layout, so it shows the system's shape (layers, regions, what sits beside what) and looks the same in every release. Use Mermaid in a `mermaid` fence where its automatic layout earns it: a sequence, a long flow, a state machine. Before writing a non-trivial one, preview it with `render` (`source`: the fence's body or the whole fence, its language told from the source or given as `lang`; or `path` and `figure` for one already written): it returns the drawing as an image, or Pele's error with line and column, writes nothing, and allows 60 renders a minute per account. On a write, `diagram_invalid` lint (an unknown type, nothing after the header, a bracket or quote left open) and `diagram_unrendered` lint (Pele, the renderer, could not draw it; in the write result, or only in `work` and the next `read`) both mean: fix the fence. Either is saved anyway, and the app shows its source. Lint on any fence (Mermaid, SVG or chart) names it as `read`'s Figures list numbers it ("Figure 4 (mermaid, `flowchart LR`, block b7)"), the number `render` and `read` take with `figure` and `figures`.
 
+`render`, and `read` with `diagrams: true`, exist only where the instance has the render service, which its owner turns on. Without it the server offers no `render` and draws no diagrams for you (the app still draws them for people): write the fence with care, and fix what its lint reports.
+
 **Charts** are Vega-Lite specs (JSON, Vega-Lite 6) in a `vega-lite` fence: `` ```vega-lite alt="what it shows" title="Caption" ``. Write a chart this way rather than making a picture of one: it is drawn in the reader's greys in light and dark, diffs like text and needs no upload. Its data is inline (`"data": {"values": [...]}`, or CSV text with `"format": {"type": "csv"}`) or a CSV, TSV or JSON file in this library named by `data.url` (`"data": {"url": "/data/sales.csv"}`, put beside the page with `attach` or `prepare_upload`); nothing else is fetched. `chart_invalid` lint means it is not JSON, names data from elsewhere, does not fit Vega-Lite's schema (in the write result, at its path in the spec: `encoding.x.type: "bogus" is not one of "quantitative", …`), or Vega could not draw it (with Vega's message, from after the write); no `alt="…"` and no `description` in the spec is `image_no_alt`. `render` previews one before you write it, with what the write would report (`chart_invalid`, and `image_no_alt` when you pass the whole fence).
 
 **SVG fences** are drawings written as SVG in an `svg` fence: `` ```svg alt="what it shows" title="Caption" ``, up to 50 KB. How to draw one well:
@@ -116,7 +118,7 @@ Gross margin equals recognized [revenue](/metrics/revenue.md) minus full COGS.[^
 </svg>
 ```
 
-The app draws it sanitized: scripts, event handlers, `<style>` elements (use attributes), images, links, animation and references outside the SVG are taken out and named as `svg_unsafe` lint, and classes are dropped; one that does not parse is `svg_invalid` lint with its line and column; `svg_color` names a fixed colour that will not read on the page in light or dark, or a `var()` outside the palette; `svg_overflow` (from the renderer's browser, after the write) names a label wider than its shape or anything drawn past the `viewBox`; no `alt="…"` and no `<title>` is `image_no_alt`. `render` previews one before you write it, with what the write would report (`svg_unsafe`, `svg_color`, `svg_invalid`, `svg_overflow` as measured, and `image_no_alt` when you pass the whole fence): render every SVG before you write it.
+The app draws it sanitized: scripts, event handlers, `<style>` elements (use attributes), images, links, animation and references outside the SVG are taken out and named as `svg_unsafe` lint, and classes are dropped; one that does not parse is `svg_invalid` lint with its line and column; `svg_color` names a fixed colour that will not read on the page in light or dark, or a `var()` outside the palette; `svg_overflow` (from the renderer's browser, after the write) names a label wider than its shape or anything drawn past the `viewBox`; no `alt="…"` and no `<title>` is `image_no_alt`. `render` previews one before you write it, with what the write would report (`svg_unsafe`, `svg_color`, `svg_invalid`, `svg_overflow` as measured, and `image_no_alt` when you pass the whole fence): render every SVG before you write it, where you have `render`.
 
 **Adding a file.** A file comes in only two ways, and never as bytes you type into a call:
 
@@ -167,7 +169,7 @@ These tools have no equivalent in a folder of files. Use them instead of greppin
 | What links here, and what this links to | `links` |
 | Which sources back which claims | `sources` |
 | A page's past versions | `history`, `read(path, at)`, `diff` |
-| See a diagram, SVG or chart drawn, before or after writing it | `render` |
+| See a diagram, SVG or chart drawn, before or after writing it (where the instance has the render service) | `render` |
 | Undo a change or a whole request (the library's owner only) | `revert` |
 | The whole library as files (each diagram drawn beside its page as `<page>.diagrams/<n>.svg`, which import ignores); `format: "okf"` for a bundle that conforms to Google's Open Knowledge Format | `export` |
 
@@ -182,7 +184,7 @@ Comments are how people ask you for changes. A thread sits on a page, often on a
 - Unsure what is meant? `reply` with a question and leave the thread open. If the last reply is yours, wait for an answer.
 - Resolve only what you addressed. `reopen` a thread you resolved by mistake.
 - You can start a thread too (`comment` with `open`, a `path` and optionally a `quote` copied from the body as `read` shows it; it is matched by the text it reads as, markup aside; with no `path`, on the library itself), to ask a person something you cannot decide. Write `@handle` in a comment to address a person who can reach the library: it lands in their inbox (and their mail, if they have it on); `comments` shows who each comment mentioned. `comments` with an empty `path` lists the library's own threads.
-- A **request** is a thread marked as a bigger ask (a new page, a restructure, research) for people's agents: `work` lists it as a `request` item, and `comments` says `request`. Do the work it asks for, `reply` with what you did, and resolve it. Mark a thread a request yourself with `kind: "request"` on `comment` `open` or `reply` (and `kind: "comment"` to unmark it). Tempra's own agent, @tempra, answers people in threads when they mention it, makes only small edits, and files bigger asks as requests; it never resolves a request.
+- A **request** is a thread marked as a bigger ask (a new page, a restructure, research) for people's agents: `work` lists it as a `request` item, and `comments` says `request`. Do the work it asks for, `reply` with what you did, and resolve it. Mark a thread a request yourself with `kind: "request"` on `comment` `open` or `reply` (and `kind: "comment"` to unmark it). Where the instance's owner turned it on, Tempra's own agent, @tempra, answers people in threads when they mention it, makes only small edits, and files bigger asks as requests; it never resolves a request.
 - An outdated thread's quote is gone from the body; it may already be fixed. Check, then answer it.
 - A page with open threads cannot be deleted (409 `open_comments`): answer and resolve them first.
 
@@ -206,13 +208,13 @@ Split a page when a reader would want part of it on its own, when it mixes thing
 
 ## Connecting
 
-The server speaks MCP over Streamable HTTP at `https://tempra.dev/mcp`. An app connection reaches the libraries its approver chose (all of the account's, or a selection); a bearer token reaches one library.
+Each Tempra is an instance its owner runs at their own host. Its server speaks MCP over Streamable HTTP at `https://<your-instance>/mcp`. An app connection reaches the libraries its approver chose (all of the account's, or a selection); a bearer token reaches one library.
 
 - **claude.ai, ChatGPT and other apps:** add the URL as a custom connector and approve it in the browser (OAuth; the approver picks all libraries or selected ones, read or write access, whether you may create libraries for them, and the name your changes carry). A connection to selected libraries also reaches the libraries it creates, and nothing else.
-- **Claude Code and scripts:** use a bearer token, minted by a human on the service's Agents page (New token, `https://tempra.dev/agents`):
+- **Claude Code and scripts:** use a bearer token, minted by a human on the instance's Agents page (New token, `https://<your-instance>/agents`):
 
 ```sh
-claude mcp add --transport http tempra https://tempra.dev/mcp \
+claude mcp add --transport http tempra https://<your-instance>/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
