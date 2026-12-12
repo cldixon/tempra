@@ -81,11 +81,16 @@ export function files(name: string, versions: Versions): Record<string, string> 
         type: "module",
         scripts: {
           setup: "tempra setup",
+          status: "tempra status",
           deploy: "tempra deploy",
+          update: "tempra update",
+          logs: "tempra logs",
+          mail: "tempra mail",
           dev: "tempra dev",
           secrets: "tempra secrets",
           access: "tempra access",
           ci: "tempra ci",
+          destroy: "tempra destroy",
         },
         dependencies: {
           "@tempra/instance": versions.instance,
@@ -154,38 +159,59 @@ jobs:
 function readme(name: string): string {
   return `# ${name}
 
-A [Tempra](https://github.com/cldixon/tempra) instance. Its settings are in \`tempra.config.json\`;
-the code comes from [\`@tempra/instance\`](https://www.npmjs.com/package/@tempra/instance).
+A [Tempra](https://github.com/cldixon/tempra) instance: libraries of markdown pages that agents
+write over MCP and people read and comment on. It runs in your own Cloudflare account. Its settings
+are in \`tempra.config.json\`; the code comes from
+[\`@tempra/instance\`](https://www.npmjs.com/package/@tempra/instance).
 
-| Command                        | What it does                                                                 |
-| ------------------------------ | ---------------------------------------------------------------------------- |
-| \`bun run setup\`                | Check the account, create what is missing, make you the owner, and deploy    |
-| \`bun run deploy\`               | Apply the database migrations and deploy                                     |
-| \`bun run dev\`                  | Run it locally on http://localhost:8787                                      |
-| \`bun run ci\`                   | Make the API token for deploy-on-push and store it as a repository secret    |
-| \`bun run secrets set NAME\`     | Set a secret: \`ANTHROPIC_API_KEY\` turns on @tempra                           |
-| \`bun run access setup\`         | Make or correct the Access application for sign-in (setup does it too)       |
+## Start
 
-**Set it up.** \`bun run setup\` signs in with your Cloudflare login (\`bunx cf auth login\`; no API
-token), checks the account and lists anything missing with the link that fixes it, then says what it
-will create: the database, bucket and queues, a Zero Trust organization if the account has none, the
-Access application for sign-in, and the Worker. It asks for your email (your Cloudflare login's by
-default) and makes you the owner. When it ends, open the URL it prints and sign in with that email:
-Access mails you a one-time PIN.
+\`bun run setup\` does everything, and is safe to run again. It signs in with your Cloudflare
+login (\`bunx cf auth login\`; no API token), checks the account and lists anything missing with the
+link that fixes it, then says what it will create: the database, bucket and queues, a Zero Trust
+organization if the account has none, the Access application for sign-in, and the Worker. It asks
+for your email (your Cloudflare login's by default) and makes you the owner. When it ends, open the
+URL it prints and sign in with that email: Cloudflare mails you a one-time PIN.
 
-**Invite people** from the instance's settings in the app. Access lets anyone prove their email with
-a PIN, and the instance admits only you and the people you invite; an invitation works at once.
+**Invite people** from Instance, in your account's menu in the app. Access lets anyone prove their
+email with a PIN, and the instance admits only you and the people you invite; an
+invitation works at once. Without mail, the Instance page shows the address to send them: they sign in there with
+the email you invited.
+
+## Commands
+
+| Command                         | What it does                                                               |
+| ------------------------------- | -------------------------------------------------------------------------- |
+| \`bun run setup\`                 | Check the account, create what is missing, make you the owner, and deploy  |
+| \`bun run status\`                | What exists, the URL, the version running, the owner, Access and mail      |
+| \`bun run deploy\`                | Apply the database migrations and deploy                                   |
+| \`bun run update\`                | Move to the latest \`@tempra/instance\` and deploy it                        |
+| \`bun run logs\`                  | The Worker's live logs                                                     |
+| \`bun run mail setup\`            | Send mail from your domain: invitations, notifications                    |
+| \`bun run secrets set NAME\`      | Set a secret: \`ANTHROPIC_API_KEY\` turns on @tempra                         |
+| \`bun run access setup\`          | Make or correct the Access application for sign-in (setup does it too)     |
+| \`bun run ci\`                    | Make the API token for deploy-on-push and store it as a repository secret  |
+| \`bun run dev\`                   | Run it locally on http://localhost:8787                                    |
+| \`bun run destroy\`               | Delete the instance from Cloudflare, after listing what goes               |
 
 **No terminal?** \`bun run setup --email you@example.com\` answers the question. Without an email it
 prints a one-time setup code instead: open \`/claim\` on your instance and enter it with your email.
 
-**Update Tempra:** \`bun add @tempra/instance@latest && bun run deploy\`, then commit \`package.json\`
-and \`bun.lock\`.
+**Mail (optional).** An instance on its own domain can send mail: \`bun run mail setup\` onboards the
+domain for Cloudflare Email Sending, adds its DNS records and deploys (\`--from\` picks the address;
+\`--signin email\` signs people in with mailed links instead of Access). On workers.dev there is no
+domain to send from. On Workers Free, Cloudflare delivers only to addresses verified in your account.
+
+**Update Tempra:** \`bun run update\`, then commit \`package.json\` and \`bun.lock\`.
 
 **Deploy on push (optional).** \`.github/workflows/deploy.yml\` deploys every push to \`main\` once
 this repository has the secrets \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\`. \`bun run ci\`
 opens Cloudflare's token page with the permissions filled in, reads the token without showing it,
 and sets both secrets with \`gh\` (or says how to add them yourself).
+
+**The end.** \`bun run destroy\` lists everything of the instance in your account (its Worker with
+every library, database, bucket, queues, KV namespace and Access application), asks you to type the
+Worker's name, and deletes them. It touches nothing else.
 `;
 }
 

@@ -18,15 +18,21 @@ prints the URL to sign in at. Inside the folder:
 | Command                       | What it does                                                                     |
 | ----------------------------- | -------------------------------------------------------------------------------- |
 | `bun run setup`               | Check the account, create what is missing, make you the owner, and deploy        |
+| `bun run status`              | What exists, the URL, the version running, the owner, sign-in and mail           |
 | `bun run deploy`              | Apply the database migrations and deploy                                         |
+| `bun run update [version]`    | Move to the latest (or given) version of this package and deploy it              |
+| `bun run logs`                | The Worker's live logs (`wrangler tail`)                                         |
+| `bun run mail setup`          | Send mail from the instance's domain through Cloudflare Email Sending            |
+| `bun run mail off`            | Stop sending mail                                                                |
 | `bun run dev`                 | Run the instance locally on http://localhost:8787                                |
 | `bun run ci`                  | Make the API token for deploy-on-push and store it as a GitHub secret            |
 | `bun run secrets set NAME`    | Set a secret, such as `ANTHROPIC_API_KEY` for @tempra                            |
 | `bun run secrets setup-code`  | A new setup code, while the instance has no owner                                |
 | `bun run access setup`        | Make or correct the Cloudflare Access application (setup does this too)          |
+| `bun run destroy`             | Delete everything of the instance from the account, after you type its name      |
 
-To update, bump this package's version and deploy again; the deploy applies the migrations it
-ships.
+`bun run update` applies the migrations the new version ships. Mail needs a custom domain: an
+instance on workers.dev has none to send from.
 
 The package holds a prebuilt Worker, the app's static files and the database migrations; the
 source is in the Tempra repository.

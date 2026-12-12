@@ -21,6 +21,7 @@ import type { ModelClient } from "./managed/turn";
 import { d1Notifications } from "./notify";
 import { devMailer, flushMail } from "./notify-mail";
 import { optional, warnOnce } from "./parts";
+import { queueKind } from "./queue-kind";
 import { listRestores, RESTORE_ID, restoresPrefix } from "./recovery";
 import { type RenderService, servicePoster, serviceRenderer } from "./render";
 import { d1Sessions } from "./session";
@@ -387,7 +388,7 @@ export default {
    * drift scan, each message on its own, retried on failure.
    */
   async queue(batch, env, ctx) {
-    if (batch.queue.startsWith("tempra-mail")) {
+    if (queueKind(batch.queue) === "mail") {
       // One mail after another, so a batch paces itself; a failure backs off on its own.
       const d = {
         mailer: mailSender(env),
@@ -403,7 +404,7 @@ export default {
       }
       return;
     }
-    if (batch.queue.startsWith("tempra-agent")) {
+    if (queueKind(batch.queue) === "agent") {
       const d = depsFor(env);
       const turn = {
         ...d,

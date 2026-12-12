@@ -6,12 +6,16 @@ import {
   ensureAccessApp,
   ensureZeroTrust,
   instanceHost,
+  noOrganization,
   PERMISSIONS,
   permissionError,
   SIGN_IN_PATH,
   teamName,
+  teamTaken,
   UnsupportedCall,
   type Want,
+  ZERO_TRUST_DASHBOARD,
+  ZeroTrustByHand,
   zeroTrustTeam,
 } from "../scripts/access-app";
 import { ACCESS_PATH } from "../src/access-signin";
@@ -244,6 +248,45 @@ describe("the Zero Trust organization", () => {
     await expect(ensureZeroTrust(refused, { team: "t", name: "n" })).rejects.toThrow(/10000/);
     expect(permissionError(new Error("GET /x: 403 Forbidden"))).toBe(true);
     expect(permissionError(new Error("[9999] not found"))).toBe(false);
+  });
+
+  test("a refusal that is not about the name says what to click, naming the team", async () => {
+    const f = fakeAccess({ org: false });
+    const billing: Api = async (method, path, body) => {
+      if (method === "POST" && path === "/access/organizations") {
+        throw new Error(
+          "cf zero-trust organization create exited 1:\n│ [12006] the account has no Zero Trust plan",
+        );
+      }
+      return f.api(method, path, body);
+    };
+    const e = await ensureZeroTrust(billing, { team: "acme-docs", name: "Acme" }).catch(
+      (x: unknown) => x,
+    );
+    expect(e).toBeInstanceOf(ZeroTrustByHand);
+    const text = String((e as Error).message);
+    expect(text).toContain("[12006] the account has no Zero Trust plan");
+    expect(text).toContain(ZERO_TRUST_DASHBOARD);
+    expect(text).toContain("team name acme-docs");
+    expect(text).toContain("Zero Trust Free plan");
+    expect(text).toContain("payment method");
+    expect(text).toContain("bun run setup");
+    // One try: a refusal that is not about the name is not retried under other names.
+    expect(f.writes).toEqual([]);
+  });
+
+  test("no organization is told from other failures, which are not taken for none", async () => {
+    expect(noOrganization(new Error("GET /access/organizations: 404 [9999] not found"))).toBe(true);
+    expect(noOrganization(new Error("[12100] access.api.error.not_found"))).toBe(true);
+    expect(noOrganization(new Error("[10000] Authentication error"))).toBe(false);
+    const broken: Api = async () => {
+      throw new Error("cf zero-trust organization get exited 1: 500 Internal Server Error");
+    };
+    await expect(zeroTrustTeam(broken)).rejects.toThrow(/500/);
+    const empty: Api = async () => ({ name: "", auth_domain: "" });
+    expect(await zeroTrustTeam(empty)).toBeNull();
+    expect(teamTaken(new Error("[12000] auth_domain is already taken"))).toBe(true);
+    expect(teamTaken(new Error("[12006] no plan"))).toBe(false);
   });
 
   test("team names come from the Worker's name", () => {

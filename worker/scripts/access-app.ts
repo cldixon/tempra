@@ -90,15 +90,44 @@ export async function instanceHost(api: Api, worker: string, domain?: string | n
 
 // ------------------------------------------------------------------ the Zero Trust organization
 
-/** The account's Zero Trust team domain, or null when it has no Zero Trust organization. */
+/**
+ * Where an owner makes a Zero Trust organization by hand: the dashboard's Zero Trust onboarding
+ * (developers.cloudflare.com/cloudflare-one/setup/), which asks for a team name and a plan, and a
+ * payment method even for the Free plan, which is not charged.
+ */
+export const ZERO_TRUST_DASHBOARD = "https://one.dash.cloudflare.com/";
+
+/** What the owner does when setup cannot make the organization itself, naming the team to pick. */
+export function zeroTrustByHand(team: string): string {
+  return `Make the Zero Trust organization in the dashboard: open ${ZERO_TRUST_DASHBOARD}, choose the account, enter the team name ${team} (or any free name), pick the Zero Trust Free plan and add a payment method when asked (Free is not charged), and finish. Then run \`bun run setup\` again.`;
+}
+
+/**
+ * Whether an answer from GET /access/organizations means the account has no organization. The
+ * API documents no shape for that answer; what is known is that a missing organization is not a
+ * permission error, so anything that says "not found" (any status 404, or code 9999 / 12xxx with
+ * such words) counts, and any other failure is passed on as it is.
+ */
+export function noOrganization(e: unknown): boolean {
+  const why = String((e as Error)?.message ?? e);
+  return (
+    !permissionError(e) &&
+    /\b404\b|not[ _]found|does not exist|no (zero trust |access )?organi[sz]ation/i.test(why)
+  );
+}
+
+/**
+ * The account's Zero Trust team domain, or null when it has no Zero Trust organization (the
+ * answer has no `auth_domain`, or the API says there is none). A refusal for want of permission,
+ * or any other failure, is thrown: it is not "no organization".
+ */
 export async function zeroTrustTeam(api: Api): Promise<string | null> {
   let org: Record<string, unknown> | null;
   try {
     org = (await api("GET", "/access/organizations")) as Record<string, unknown> | null;
   } catch (e) {
-    // A refusal for want of permission is not "no organization": say so as it is.
-    if (permissionError(e)) throw e;
-    return null;
+    if (noOrganization(e)) return null;
+    throw e;
   }
   const team = String(org?.auth_domain ?? "");
   return team || null;
@@ -107,6 +136,13 @@ export async function zeroTrustTeam(api: Api): Promise<string | null> {
 /** Whether an API error is a missing permission rather than a missing thing. */
 export function permissionError(e: unknown): boolean {
   return /\b(401|403)\b|\[10000\]|\b10000\b|Authentication error|not authorized|Unauthorized/i.test(
+    String((e as Error)?.message ?? e),
+  );
+}
+
+/** Whether creating an organization failed because another account holds the team name. */
+export function teamTaken(e: unknown): boolean {
+  return /already (exists|taken|in use|registered)|\btaken\b|not available|unavailable|in use/i.test(
     String((e as Error)?.message ?? e),
   );
 }
@@ -122,8 +158,11 @@ export function teamName(worker: string, suffix = ""): string {
 
 /**
  * Makes sure the account has a Zero Trust organization; resolves to its team domain. When there
- * is none it creates one named `name` on `<team>.cloudflareaccess.com`, trying `team`, then with
- * a short suffix should another account hold that name.
+ * is none it creates one with `POST /access/organizations` (cf `zero-trust organization create`;
+ * `name` and `auth_domain` are its two required fields), named `name` on
+ * `<team>.cloudflareaccess.com`, trying `team`, then with a short suffix while another account
+ * holds that name. Any other refusal (Cloudflare may want the dashboard's onboarding, with its
+ * plan and payment method, first) ends with `zeroTrustByHand`, naming the team to pick.
  */
 export async function ensureZeroTrust(
   api: Api,
@@ -134,24 +173,32 @@ export async function ensureZeroTrust(
   const found = await zeroTrustTeam(api);
   if (found) return { team: found, created: false };
   if (dryRun) return { team: `${want.team}.cloudflareaccess.com`, created: true };
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const team = `${attempt === 0 ? want.team : teamName(want.team, suffix())}.cloudflareaccess.com`;
+  for (let attempt = 0; ; attempt++) {
+    const team = attempt === 0 ? want.team : teamName(want.team, suffix());
     try {
       const org = (await api("POST", "/access/organizations", {
         name: want.name,
-        auth_domain: team,
+        auth_domain: `${team}.cloudflareaccess.com`,
       })) as Record<string, unknown> | null;
-      return { team: String(org?.auth_domain ?? team), created: true };
+      // The answer is the organization; read it again when it is not.
+      const made = String(org?.auth_domain ?? "") || (await zeroTrustTeam(api));
+      return { team: made || `${team}.cloudflareaccess.com`, created: true };
     } catch (e) {
       if (permissionError(e)) throw e;
-      lastError = e;
+      if (teamTaken(e) && attempt < 2) continue;
+      const why = String((e as Error)?.message ?? e)
+        .split("\n")
+        .map((l) => l.replace(/^[│┌└\s]+/, "").trim())
+        .find((l) => /\[\d+\]|\b\d{3}\b/.test(l));
+      throw new ZeroTrustByHand(
+        `Cloudflare did not make a Zero Trust organization${why ? ` (${why})` : ""}.\n${zeroTrustByHand(want.team)}`,
+      );
     }
   }
-  throw new Error(
-    `Could not create a Zero Trust organization: ${(lastError as Error)?.message ?? lastError}\nCreate one at https://one.dash.cloudflare.com/ (Zero Trust, the Free plan), then run setup again.`,
-  );
 }
+
+/** Setup could not make the organization: the message says what to click. */
+export class ZeroTrustByHand extends Error {}
 
 // ------------------------------------------------------------------ the application
 

@@ -18,6 +18,7 @@ export {
   type Deployment,
   limiterNamespaces,
   loadTempraConfig,
+  type MailSettings,
   readConfigFile,
   resolveDeployment,
   type Signin,

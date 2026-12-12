@@ -38,18 +38,28 @@ itself admits only its owner and the people invited. A Zero Trust organization i
 **Invite people.** As the owner, open Instance from the avatar's menu and invite an email there, or
 invite an email to one of your libraries (its Settings, Members). The Instance page also sets who
 may create libraries; by default an invited person works only in libraries shared with them. An
-invitation works at once: nothing needs deploying. They connect their own agents over OAuth.
+invitation works at once: nothing needs deploying. Without mail, the Instance page shows the address
+to send them; they sign in there with the email you invited. They connect their own agents over
+OAuth.
+
+**Mail (optional).** On its own domain, `bun run mail setup` onboards the domain for Cloudflare
+Email Sending, adds its DNS records when the zone is in your account, creates the mail queue and
+deploys; invitations and notifications are then mailed. `--signin email` also signs people in with
+mailed links instead of Access. An instance on `workers.dev` has no domain to send from.
 
 **@tempra**, the agent that answers comments, runs on your own Anthropic key:
 `bun run secrets set ANTHROPIC_API_KEY`.
 
-**Update.** `bun add @tempra/instance@latest && bun run deploy`. The deploy applies the database
-migrations the new version ships. Commit the folder: its `.github/workflows/deploy.yml` deploys
-every push to `main` once the repository has the secrets `CLOUDFLARE_API_TOKEN` and
+**Day two.** `bun run status` shows what exists, the version running and the owner; `bun run logs`
+streams the Worker's logs. `bun run update` moves to the latest `@tempra/instance` and deploys it
+(the deploy applies the migrations it ships). Commit the folder: its `.github/workflows/deploy.yml`
+deploys every push to `main` once the repository has the secrets `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID`. `bun run ci` opens Cloudflare's token page with exactly the permissions a
-deploy needs, reads the token without showing it, and sets both secrets with `gh`.
+deploy needs, reads the token without showing it, and sets both secrets with `gh`. `bun run destroy`
+lists everything of the instance in your account, asks you to type the Worker's name, and deletes
+it all, libraries included; it touches nothing else.
 
-The folder's own README lists its commands (`setup`, `deploy`, `dev`, `ci`, `secrets`, `access`).
+The folder's own README lists its commands.
 
 ## Agents (MCP)
 

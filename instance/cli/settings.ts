@@ -76,8 +76,8 @@ export function askSettings(
   const domainGivenProblem = given.domain === undefined ? null : domainProblem(lower);
   if (domainGivenProblem) throw new Error(domainGivenProblem);
   const domain = lower === "-" ? "" : lower;
-  // Sign-in is Cloudflare Access. Email links need a sending address an instance's file cannot
-  // set yet, so "email" is not offered; a file that already says it keeps it.
+  // Sign-in is Cloudflare Access, which needs no mail. Email links need mail, which
+  // `tempra mail setup --signin email` turns on later; a file that already says it keeps it.
   const signin: Signin = current.signin ?? "access";
   return {
     ...current,
@@ -112,7 +112,15 @@ export function readSettings(path: string): Partial<TempraFile> | null {
 
 /** Writes the settings file at `path`, keys in a fixed order. */
 export function writeSettings(path: string, settings: Partial<TempraFile>): void {
-  const order: (keyof TempraFile)[] = ["worker", "domain", "title", "signin", "access", "render"];
+  const order: (keyof TempraFile)[] = [
+    "worker",
+    "domain",
+    "title",
+    "signin",
+    "access",
+    "mail",
+    "render",
+  ];
   const sorted: Record<string, unknown> = {};
   for (const key of order) if (settings[key] !== undefined) sorted[key] = settings[key];
   for (const [key, value] of Object.entries(settings)) if (!(key in sorted)) sorted[key] = value;

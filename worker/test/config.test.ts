@@ -330,6 +330,30 @@ describe("an instance from tempra.config.json", () => {
     expect(w.env.SESSION_LIMITER).toMatchObject({ namespace: ns.session });
   });
 
+  test('the file\'s mail.from binds mail; TEMPRA_MAIL_FROM overrides it, and "" turns it off', async () => {
+    const dir = dirWith({
+      worker: "acme-docs",
+      domain: "docs.acme.dev",
+      mail: { from: "hi@acme.dev" },
+    });
+    const settings = loadTempraConfig(dir, { env: {} });
+    expect(resolveDeployment(settings).mailFrom).toBe("hi@acme.dev");
+    const w = await build(settings);
+    expect(w.env.MAIL_FROM).toMatchObject({ value: "hi@acme.dev" });
+    expect(w.env.EMAIL).toBeDefined();
+    expect(w.env.MAIL_QUEUE).toMatchObject({ name: "acme-docs-mail" });
+    expect(
+      resolveDeployment(loadTempraConfig(dir, { env: { TEMPRA_MAIL_FROM: "ci@acme.dev" } }))
+        .mailFrom,
+    ).toBe("ci@acme.dev");
+    const off = loadTempraConfig(dir, { env: { TEMPRA_MAIL_FROM: "" } });
+    expect(resolveDeployment(off).mailFrom).toBeUndefined();
+    expect((await build(off)).env.EMAIL).toBeUndefined();
+    expect(() => resolveDeployment({ worker: "x", mail: { from: "not an address" } })).toThrow(
+      /mail.from/,
+    );
+  });
+
   test("render and a mail sender bind RENDER, EMAIL, MAIL_QUEUE and the 5-minute cron", async () => {
     const w = await build({ worker: "acme-docs", render: true, mailFrom: "docs@acme.example" });
     expect(w.env.RENDER).toMatchObject({ worker: "acme-docs-render", exportName: "Renderer" });

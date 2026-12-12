@@ -6,6 +6,7 @@ import { chosenLibrary } from "./src/pages/account";
 import ConnectSteps from "./src/pages/ConnectSteps.svelte";
 import Instance from "./src/pages/Instance.svelte";
 import Invitations from "./src/pages/Invitations.svelte";
+import { invitedWords, mailOn } from "./src/pages/instance";
 import { slugFrom } from "./src/pages/libraries";
 import Members from "./src/pages/Members.svelte";
 import { exportLabel, restoreTime, versionAt } from "./src/pages/manage";
@@ -262,6 +263,9 @@ describe("the instance's settings (TEMPRA-323)", () => {
       "Analytics Engine: on",
     ]);
     expect(host.querySelector<HTMLInputElement>('input[name="daily_usd"]')?.value).toBe("5");
+    // No mail: the page says what to send an invited person, the address to copy.
+    expect(text(host)).toContain("This instance sends no email");
+    expect(host.querySelector(".copy-field code")?.textContent).toBe(`${location.origin}/`);
     const cells = (tr: Element) => [...tr.querySelectorAll("td")].map(text).join(" ");
     expect([...host.querySelectorAll("table.activity tbody tr")].map(cells)).toEqual([
       "People 1 2 2",
@@ -276,6 +280,32 @@ describe("the instance's settings (TEMPRA-323)", () => {
     expect(text(dialog?.querySelector(".confirm-body") as Element)).toContain(
       "They cannot sign in again unless you invite them.",
     );
+  });
+
+  test("with mail on, no word about sending the address by hand", async () => {
+    cache.drop("instance");
+    restore = serve({
+      ...INSTANCE,
+      "/api/v1/instance/parts": {
+        parts: [{ id: "email", on: true, label: "Email", detail: "Invitations are mailed." }],
+      },
+    });
+    const { host } = draw(Instance, {});
+    await settle(10);
+    expect(text(host)).not.toContain("This instance sends no email");
+    expect(host.querySelector(".copy-field")).toBeNull();
+  });
+
+  test("after an invitation that mailed nothing, what to send them", () => {
+    const at = "https://docs.acme.dev";
+    expect(invitedWords("a@b.co", "no_mail", "access", at)).toBe(
+      "Invited a@b.co. This instance sends no email. Send them https://docs.acme.dev: they sign in there with this address, and Cloudflare mails them a one-time PIN.",
+    );
+    expect(invitedWords("a@b.co", "mail_failed", "email", at)).toBe(
+      "Invited a@b.co, but the email did not go out. Send them https://docs.acme.dev: they sign in there with this address.",
+    );
+    expect(invitedWords("a@b.co", "invited", "email", at)).toContain("They have an email");
+    expect(mailOn(null)).toBe(false);
   });
 
   test("no parts route (404), no Activity: both left out", async () => {

@@ -2,12 +2,13 @@
   import { Button, Field } from "@tempra/design/components";
   import { api, field, post } from "../api";
   import ConfirmDialog from "../ConfirmDialog.svelte";
+  import CopyField from "../CopyField.svelte";
   import { useConfirm } from "../confirm.svelte.ts";
   import { useAction, useLoad } from "../load.svelte.ts";
   import Status from "../Status.svelte";
   import { day } from "../ui";
   import { useScrollToHash, useTitle } from "../ui.svelte.ts";
-  import { invitedWords, loadInstance, SIGNIN_WORDS } from "./instance";
+  import { invitedWords, loadInstance, mailOn, SIGNIN_WORDS } from "./instance";
 
   /**
    * The instance's settings (TEMPRA-323; tempra-dev service/instances.md, Owner settings), for
@@ -36,7 +37,7 @@
         email,
       });
       form.reset();
-      done(invitedWords(r.email, r.outcome, signin));
+      done(invitedWords(r.email, r.outcome, signin, location.origin));
     });
   }
   const setCreate = (handle: string, allowed: boolean) =>
@@ -157,6 +158,13 @@
       An invited person can sign in, and works in the libraries shared with them. Creating libraries
       is off until you turn it on.
     </p>
+    {#if !mailOn(d.parts)}
+      <p class="small">
+        This instance sends no email, so tell the people you invite where to come: they sign in at
+        this address with the email you invited.
+      </p>
+      <p><CopyField value={`${location.origin}/`} label="the instance's address" /></p>
+    {/if}
     {#if d.people.invited.length > 0}
       <h3>Invited</h3>
       <ul class="invited">

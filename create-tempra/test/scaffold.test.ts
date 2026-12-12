@@ -54,11 +54,16 @@ describe("scaffold", () => {
     });
     expect(pkg.scripts).toEqual({
       setup: "tempra setup",
+      status: "tempra status",
       deploy: "tempra deploy",
+      update: "tempra update",
+      logs: "tempra logs",
+      mail: "tempra mail",
       dev: "tempra dev",
       secrets: "tempra secrets",
       access: "tempra access",
       ci: "tempra ci",
+      destroy: "tempra destroy",
     });
     expect(readFileSync(join(dir, "cloudflare.config.ts"), "utf-8")).toContain(
       'import { defineTempra } from "@tempra/instance/config"',
@@ -98,6 +103,18 @@ describe("scaffold", () => {
     expect(readme).toContain("--email");
     expect(readme).toContain("invitation works at once");
     expect(readme).not.toContain("access sync");
+  });
+
+  test("the README names every script, and how mail, updates and the end go", () => {
+    const f = files("acme-docs", VERSIONS);
+    const readme = f["README.md"] ?? "";
+    const scripts = Object.keys(JSON.parse(f["package.json"] ?? "{}").scripts);
+    for (const name of scripts) expect(readme).toContain(`bun run ${name}`);
+    expect(readme).toContain("bun run mail setup");
+    expect(readme).toContain("On workers.dev there is");
+    expect(readme).toContain("bun run update");
+    expect(readme).toContain("type the\nWorker's name");
+    expect(readme).toContain("the address to send them");
   });
 });
 
