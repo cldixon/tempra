@@ -5129,6 +5129,19 @@ async function managedAgent(owner: string, slug: string, token: string): Promise
 }
 
 /**
+ * An empty page for a panel's host, at a URL of its own. Not `setContent` on about:blank: Chrome
+ * 158 dies there when a sandboxed srcdoc iframe is added (site_instance_impl.cc, "Check failed:
+ * has_site_"), which the host does.
+ */
+async function openHostPage(page: import("playwright-core").Page) {
+  const url = "https://panel-host.test/";
+  await page.route(url, (r) =>
+    r.fulfill({ contentType: "text/html", body: "<!doctype html><html><body></body></html>" }),
+  );
+  await page.goto(url);
+}
+
+/**
  * The upload panel (TEMPRA-200): reads the panel and calls prepare_upload over MCP as an agent's
  * host does, then drives the panel in Chromium from a host made of ext-apps' AppBridge
  * (scripts/panel-host.ts), in a sandboxed iframe under the CSP its `_meta.ui` declares: the
@@ -5183,7 +5196,7 @@ async function uploadPanel(token: string): Promise<string[]> {
     shots ? page.screenshot({ path: `${shots}/${name}.png` }) : Promise.resolve();
   try {
     await step("the host draws the panel with the prepared upload", async () => {
-      await page.setContent(`<!doctype html><html><body></body></html>`);
+      await openHostPage(page);
       await page.addScriptTag({ content: hostCode, type: "module" });
       await page.waitForFunction('typeof window.startPanel === "function"');
       const call = [html, csp, args, result].map((v) => JSON.stringify(v)).join(", ");
@@ -5327,7 +5340,7 @@ async function pagePanel(token: string): Promise<string[]> {
   try {
     await step("the host draws the page as the app does: head, image, diagram, Inter", async () => {
       await page.setViewportSize({ width: 900, height: 1000 });
-      await page.setContent("<!doctype html><html><body></body></html>");
+      await openHostPage(page);
       await page.addScriptTag({ content: hostCode, type: "module" });
       await page.waitForFunction('typeof window.startPanel === "function"');
       const frame = { title: "Page panel", width: 760, height: 900 };
