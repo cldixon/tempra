@@ -5129,12 +5129,14 @@ async function managedAgent(owner: string, slug: string, token: string): Promise
 }
 
 /**
- * An empty page for a panel's host, at a URL of its own. Not `setContent` on about:blank: Chrome
+ * An empty page for a panel's host, at a URL of its own, answered here and never by cf dev. Not `setContent` on about:blank: Chrome
  * 158 dies there when a sandboxed srcdoc iframe is added (site_instance_impl.cc, "Check failed:
  * has_site_"), which the host does.
  */
 async function openHostPage(page: import("playwright-core").Page) {
-  const url = "https://panel-host.test/";
+  // On loopback under another name: a host on the public web may not load from 127.0.0.1
+  // (Chrome's local network access), and the panel loads the app's scripts and fonts from there.
+  const url = `http://localhost:${port}/_gate/panel-host`;
   await page.route(url, (r) =>
     r.fulfill({ contentType: "text/html", body: "<!doctype html><html><body></body></html>" }),
   );
