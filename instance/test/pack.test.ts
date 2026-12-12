@@ -65,6 +65,7 @@ describe("@tempra/instance", () => {
     const files = await tarList(`tempra-instance-${version}.tgz`);
     const top = [...new Set(files.map((f) => f.split("/")[0]))].sort();
     expect(top).toEqual([
+      "LICENSE",
       "README.md",
       "assets",
       "cli.js",
@@ -150,6 +151,7 @@ console.log(JSON.stringify({ file: loadTempraConfig(import.meta.dirname), local,
 describe("create-tempra", () => {
   test("holds its script and depends on nothing", async () => {
     expect(await tarList(`create-tempra-${version}.tgz`)).toEqual([
+      "LICENSE",
       "README.md",
       "index.js",
       "package.json",

@@ -100,6 +100,7 @@ if (!cliText.startsWith("#!")) writeFileSync(cli, `#!/usr/bin/env bun\n${cliText
 chmodSync(cli, 0o755);
 
 cpSync(join(instanceDir, "package"), out, { recursive: true });
+cpSync(join(repo, "LICENSE"), join(out, "LICENSE"));
 
 writeFileSync(
   join(out, "package.json"),
@@ -109,6 +110,7 @@ writeFileSync(
       version,
       description:
         "A Tempra instance: libraries of markdown pages for people and their agents, self-hosted on Cloudflare",
+      license: "MIT",
       type: "module",
       repository: repository("instance"),
       bin: { tempra: "cli.js" },
@@ -126,6 +128,7 @@ writeFileSync(
         "assets",
         "migrations",
         "README.md",
+        "LICENSE",
       ],
       peerDependencies: { cf: CF, wrangler: WRANGLER },
       engines: { bun: ">=1.2.0" },
@@ -162,6 +165,7 @@ writeFileSync(
   join(create, "README.md"),
   "# create-tempra\n\nCreate your own [Tempra](https://github.com/cldixon/tempra) instance on Cloudflare:\n\n```sh\nbun create tempra my-tempra\n```\n",
 );
+cpSync(join(repo, "LICENSE"), join(create, "LICENSE"));
 writeFileSync(
   join(create, "package.json"),
   `${JSON.stringify(
@@ -169,10 +173,11 @@ writeFileSync(
       name: "create-tempra",
       version,
       description: "Create your own Tempra instance on Cloudflare",
+      license: "MIT",
       type: "module",
       repository: repository("create-tempra"),
       bin: { "create-tempra": "index.js" },
-      files: ["index.js", "README.md"],
+      files: ["index.js", "README.md", "LICENSE"],
       engines: { bun: ">=1.2.0" },
     },
     null,

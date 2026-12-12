@@ -86,3 +86,7 @@ Tempra library `cl_dixon/tempra-dev`. A version tag (`v0.1.0`, matching `instanc
 publishes `@tempra/instance` and `create-tempra` (`.github/workflows/release.yml`).
 
 `fixtures/` holds Google's sample OKF bundles (Apache 2.0), vendored for the round-trip tests.
+
+## Licence
+
+MIT; see `LICENSE`.
