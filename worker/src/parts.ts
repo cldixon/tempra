@@ -123,7 +123,7 @@ export function instanceParts(env: Env): Part[] {
       detail: pick(
         usage,
         "Requests, writes and mail are counted in Analytics Engine.",
-        "Nothing is counted, so there is no activity to show.",
+        "Requests and writes aren't counted in Analytics Engine. Activity still shows who was seen.",
       ),
     },
     {

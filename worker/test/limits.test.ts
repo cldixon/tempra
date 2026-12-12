@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TokenInfo } from "../src/auth";
-import { LIMITS } from "../src/limits";
+import { LIMITS, StorageLimit } from "../src/limits";
 import { ORIGIN, setup, UI } from "./harness";
 
 type S = ReturnType<typeof setup>;
@@ -191,6 +191,166 @@ describe("limits (v2 spec: Limits, abuse and metering)", () => {
     expect(cost.ops.map((o: { op: string }) => o.op)).toContain("edit");
     expect(cost.fts_rows_written).toBeGreaterThan(0);
     expect(s.usage.filter((e) => e.kind === "cost").at(-1)?.op).toBe("mcp:edit");
+  });
+});
+
+/** Sets the instance's limits as its owner, from the Instance page. */
+async function setLimits(s: S, body: unknown) {
+  const r = await s.app.request("/api/v1/instance/limits", {
+    method: "PUT",
+    headers: { Origin: ORIGIN, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  expect(r.status).toBe(200);
+}
+
+interface AccountLimits {
+  owner: boolean;
+  usage: { libraries: number; tokens: number };
+  limits: { libraries: number | null; tokens: number | null; storage_mb: number | null };
+}
+
+describe("the owner's limits (service/limits)", () => {
+  test("the migration leaves every limit at its default", async () => {
+    const s = setup();
+    const cols = s.db
+      .query("SELECT name, \"notnull\" AS nn, dflt_value AS d FROM pragma_table_info('instance')")
+      .all() as { name: string; nn: number; d: unknown }[];
+    for (const name of ["library_limit", "token_limit", "storage_limit_mb"]) {
+      expect(cols.find((c) => c.name === name)).toEqual({ name, nn: 0, d: null });
+    }
+    expect((await s.accounts.instance()).limits).toEqual({
+      libraries: null,
+      tokens: null,
+      storageMb: null,
+    });
+    // An instance whose row does not exist yet (unclaimed) has them too.
+    const fresh = setup({ unclaimed: true });
+    expect((await fresh.accounts.instance()).limits.libraries).toBeNull();
+  });
+
+  test("libraries per person, from the setting, for the owner and everyone else", async () => {
+    const s = setup();
+    await setLimits(s, { libraries: 2 });
+    expect((await post(s, "/api/v1/libraries", { slug: "two" })).status).toBe(201);
+    const third = await post(s, "/api/v1/libraries", { slug: "three" });
+    expect(third.status).toBe(403);
+    const err = (await third.json()) as { code: string; error: string };
+    expect(err.code).toBe("library_limit");
+    // It names the limit, and the owner is told they can change it.
+    expect(err.error).toContain("this instance's limit of 2 libraries per person");
+    expect(err.error).toContain("Instance page");
+    // Anyone else is told to ask the owner, as an agent's create_library would be.
+    const other = await s.stranger();
+    const theirs = await other.app.request("/api/v1/libraries", {
+      method: "POST",
+      headers: { Origin: ORIGIN, "Content-Type": "application/json" },
+      body: JSON.stringify({ slug: "more" }),
+    });
+    // They have one library already (the harness's), so one more is the second of two.
+    expect(theirs.status).toBe(201);
+    const again = await other.app.request("/api/v1/libraries", {
+      method: "POST",
+      headers: { Origin: ORIGIN, "Content-Type": "application/json" },
+      body: JSON.stringify({ slug: "more-2" }),
+    });
+    expect(again.status).toBe(403);
+    expect(((await again.json()) as { error: string }).error).toContain(
+      "ask the instance's owner to raise it",
+    );
+  });
+
+  test("no library limit: past the default", async () => {
+    const s = setup();
+    await setLimits(s, { libraries: null });
+    for (let n = 2; n <= LIMITS.libraries + 2; n++) {
+      expect((await post(s, "/api/v1/libraries", { slug: `lib-${n}` })).status).toBe(201);
+    }
+    const mine = (await (await s.app.request("/api/v1/account/limits")).json()) as AccountLimits;
+    expect(mine).toEqual({
+      owner: true,
+      usage: { libraries: LIMITS.libraries + 2, tokens: mine.usage.tokens },
+      limits: { libraries: null, tokens: LIMITS.tokens, storage_mb: 100 },
+    });
+  });
+
+  test("active tokens per person, from the setting, and with no limit", async () => {
+    const s = setup();
+    const mint = () =>
+      post(s, "/api/v1/tokens", { library: "demo", actor: "claude-code/a", scope: "write" });
+    const active = (await s.accounts.usage("user_1")).tokens;
+    await setLimits(s, { tokens: active + 1 });
+    expect((await mint()).status).toBe(201);
+    const over = await mint();
+    expect(over.status).toBe(403);
+    expect(await over.text()).toContain(`limit of ${active + 1} active tokens per person`);
+    await setLimits(s, { tokens: null });
+    for (let n = 0; n < 3; n++) expect((await mint()).status).toBe(201);
+    await setLimits(s, { tokens: "default" });
+    const limits = (await (await s.app.request("/api/v1/account/limits")).json()) as AccountLimits;
+    expect(limits.limits.tokens).toBe(LIMITS.tokens);
+    expect(limits.usage.tokens).toBe(active + 4);
+  });
+
+  test("storage per library, from the setting, and with no limit", async () => {
+    const s = setup();
+    const put = (path: string, body: string | Uint8Array, type = "text/markdown") =>
+      s.req(`/files/${path}`, { method: "PUT", headers: { "Content-Type": type }, body });
+    expect((await put("a.md", md("first"))).status).toBe(200);
+    // Smaller than the library already is: the next write that grows it is refused.
+    await setLimits(s, { storage_mb: 1 });
+    expect(
+      (await put("big.bin", new Uint8Array(1_100_000), "application/octet-stream")).status,
+    ).toBe(200);
+    const over = await put("b.md", md("second"));
+    expect(over.status).toBe(507);
+    const err = (await over.json()) as { code: string; error: string };
+    expect(err.code).toBe("storage_full");
+    expect(err.error).toContain("storage limit of 1 MB");
+    expect(err.error).toContain("instance's owner");
+    await setLimits(s, { storage_mb: null });
+    expect((await put("b.md", md("second"))).status).toBe(200);
+    // Back to the default, the deployment's LIBRARY_STORAGE_MB.
+    await setLimits(s, { storage_mb: "default" });
+    Object.assign(s.env, { LIBRARY_STORAGE_MB: "1" });
+    expect((await put("c.md", md("third"))).status).toBe(507);
+  });
+
+  test("the Library DO's storage limit: read at most once a minute, the default when unread", async () => {
+    let now = 0;
+    let stored: number | null = null;
+    let reads = 0;
+    let fail = false;
+    const limit = new StorageLimit(
+      async () => {
+        reads++;
+        if (fail) throw new Error("D1 down");
+        return stored;
+      },
+      () => 100,
+      60_000,
+      () => now,
+    );
+    expect(await limit.bytes()).toBe(100 * 1048576);
+    stored = 5;
+    expect(await limit.bytes()).toBe(100 * 1048576);
+    expect(reads).toBe(1);
+    now = 60_000;
+    expect(await limit.bytes()).toBe(5 * 1048576);
+    stored = 0;
+    now = 120_000;
+    expect(await limit.bytes()).toBeUndefined();
+    // A failed read keeps the last value rather than refusing writes.
+    fail = true;
+    now = 180_000;
+    expect(await limit.bytes()).toBeUndefined();
+    const cold = new StorageLimit(
+      async () => {
+        throw new Error("D1 down");
+      },
+      () => 100,
+    );
+    expect(await cold.bytes()).toBe(100 * 1048576);
   });
 });
 
