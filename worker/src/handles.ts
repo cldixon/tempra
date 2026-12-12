@@ -51,6 +51,7 @@ const ROUTES = [
   "home",
   "import",
   "inbox",
+  "instance",
   "integrations",
   "invitations",
   "invite",

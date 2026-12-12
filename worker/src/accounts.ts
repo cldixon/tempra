@@ -182,7 +182,7 @@ export interface Accounts {
   /** The instance's people, for its owner: each account with whether it may create libraries. */
   instancePeople(): Promise<InstancePerson[]>;
   /**
-   * An email on the invite list (TEMPRA-278, operator.ts; `bun run admin invite`): it may be sent
+   * An email on the invite list (TEMPRA-278; the owner's instance settings, instance.ts, or `bun run admin invite`): it may be sent
    * a sign-in link before it has an account. `added` when it was not invited before.
    */
   inviteEmail(email: string): Promise<{ added: boolean }>;
@@ -190,11 +190,11 @@ export interface Accounts {
   uninviteEmail(email: string): Promise<boolean>;
   /**
    * Everyone invited, newest first, with the account each made (TEMPRA-278): `account` is null
-   * until they sign up. Bounded by the invite list, which only the operator grows.
+   * until they sign up. Bounded by the invite list, which only the owner grows.
    */
   invited(): Promise<InvitedEntry[]>;
   /**
-   * Counts for the operator's portal (TEMPRA-278): totals, and the people (by session) and agents
+   * Counts for the owner's instance settings (TEMPRA-323): totals, and the people (by session) and agents
    * seen since each time.
    */
   activityCounts(since: { day: string; week: string; month: string }): Promise<ActivityCounts>;
@@ -478,7 +478,7 @@ export interface Windows {
   month: number;
 }
 
-/** The operator's activity numbers (TEMPRA-278): people from sessions, agents from `agents`. */
+/** The instance's activity numbers (TEMPRA-323): people from sessions, agents from `agents`. */
 export interface ActivityCounts {
   accounts: number;
   libraries: number;

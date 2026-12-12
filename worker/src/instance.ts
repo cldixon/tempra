@@ -6,21 +6,12 @@ import { INVITATION_DAYS } from "./session";
 import { EMAIL } from "./signin";
 
 /**
- * What the operator does from the portal (TEMPRA-278, tempra-dev `decisions/an-admin-portal.md`):
- * who has access, inviting and the activity numbers. The admin Worker (admin/) calls these through
- * the `Operator` RPC entrypoint (index.ts), which has no route. The waitlist went with the hosted
- * service (TEMPRA-244). Free of Worker APIs.
+ * What the instance's owner does from the app's instance settings (TEMPRA-323, tempra-dev
+ * `service/instances.md`): inviting people by email, and the activity numbers. The routes are
+ * the owner's alone, with a session (app.ts, `/api/v1/instance/…`). Free of Worker APIs.
  */
 
-/** Who has access, as the portal lists them. */
-export interface People {
-  /** Invited and signed up; newest invitation first. */
-  signedUp: { email: string; handle: string | null; invited: string; created: string | null }[];
-  /** Invited, no account yet; newest invitation first. */
-  notYet: { email: string; invited: string }[];
-}
-
-/** What the invitation mail came to: queued, failed to queue, or no mail on this deployment. */
+/** What the invitation mail came to: queued, failed to queue, or no mail on this instance. */
 export type MailOutcome = "sent" | "mail_failed" | "no_mail";
 
 /** What an invite did, for the page after it. */
@@ -69,27 +60,8 @@ export function invitationMail(link: string, origin: string) {
 
 const DAY = 86_400_000;
 
-export function operatorOps(d: Pick<Deps, "accounts" | "outbox" | "sessions">, origin: string) {
+export function instanceOps(d: Pick<Deps, "accounts" | "outbox" | "sessions">, origin: string) {
   return {
-    async people(): Promise<People> {
-      const invited = await d.accounts.invited();
-      return {
-        signedUp: invited.flatMap((i) =>
-          i.account
-            ? [
-                {
-                  email: i.email,
-                  handle: i.account.handle,
-                  invited: i.invited,
-                  created: i.account.created,
-                },
-              ]
-            : [],
-        ),
-        notYet: invited.flatMap((i) => (i.account ? [] : [{ email: i.email, invited: i.invited }])),
-      };
-    },
-
     /** Invites an email and mails them; an email invited before is not mailed again. */
     async invite(raw: string): Promise<Outcome> {
       const email = raw.trim().toLowerCase();

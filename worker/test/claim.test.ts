@@ -144,10 +144,10 @@ describe("the owner's people (TEMPRA-244)", () => {
     const list = async () =>
       (
         (await (await s.app.request("/api/v1/instance/people")).json()) as {
-          people: { handle: string; owner: boolean; createLibraries: boolean }[];
+          people: { handle: string; owner: boolean; create_libraries: boolean }[];
         }
       ).people;
-    expect((await list()).map((p) => [p.handle, p.owner, p.createLibraries])).toEqual([
+    expect((await list()).map((p) => [p.handle, p.owner, p.create_libraries])).toEqual([
       ["owner", true, true],
       ["guest", false, false],
     ]);

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { brand } from "@tempra/design/brand";
+import { invitationMail } from "../src/instance";
 import { bindingMailer, type MailBinding, renderMail } from "../src/mail-template";
-import { invitationMail } from "../src/operator";
 import { signInMail } from "../src/signin";
 
 // The one mail template (TEMPRA-287, tempra-dev v2/accounts.md, The email).
