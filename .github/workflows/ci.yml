@@ -95,6 +95,23 @@ jobs:
         env:
           CF_SEND_TELEMETRY: "false"
 
+  # The published packages (TEMPRA-316, instance/ and create-tempra/): packed, a folder made by the
+  # packed create-tempra installs @tempra/instance from the tarball, and `deploy --dry-run` builds
+  # and validates it there, with no Cloudflare credentials. Releases run the same (release.yml).
+  instance:
+    name: The instance package installs and builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CF_SEND_TELEMETRY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd instance smoke
+
   # The landing page (site/, tempra.dev): Astro check, the Worker's tests, a static build. Its
   # previews and deploys run on Cloudflare Workers Builds, not here (tempra-dev: delivery/site).
   site:

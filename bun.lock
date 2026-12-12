@@ -47,6 +47,13 @@
         "vite": "^8.3.2",
       },
     },
+    "create-tempra": {
+      "name": "create-tempra",
+      "devDependencies": {
+        "@types/bun": "^1.4.2",
+        "typescript": "^7.0.2",
+      },
+    },
     "design": {
       "name": "@tempra/design",
       "devDependencies": {
@@ -79,6 +86,14 @@
       "devDependencies": {
         "@types/bun": "^1.4.2",
         "@types/mdast": "^4.0.4",
+        "typescript": "^7.0.2",
+      },
+    },
+    "instance": {
+      "name": "@tempra/instance",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@types/bun": "^1.4.2",
         "typescript": "^7.0.2",
       },
     },
@@ -372,6 +387,8 @@
 
     "@tempra/editor": ["@tempra/editor@workspace:editor"],
 
+    "@tempra/instance": ["@tempra/instance@workspace:instance"],
+
     "@tempra/render": ["@tempra/render@workspace:worker/render"],
 
     "@tootallnate/quickjs-emscripten": ["@tootallnate/quickjs-emscripten@0.23.0", "", {}, "sha512-C5Mc6rdnsaJDjO3UpGW/CQTHtCKaYlScZTly4JIu97Jxo/odCiH0ITnDXSJPTOrEKk/ycSZ0AOgTmkDtkOsvIA=="],
@@ -531,6 +548,8 @@
     "cookie-signature": ["cookie-signature@1.2.2", "", {}, "sha512-D76uU73ulSXrD1UXF4KE2TMxVVwhsnCgfAyTg9k8P6KGZjlXKrOLe4dJQKI3Bxi5wjesZoFXJWElNWBjPZMbhg=="],
 
     "cors": ["cors@2.8.6", "", { "dependencies": { "object-assign": "^4", "vary": "^1" } }, "sha512-tJtZBBHA6vjIAaF6EnIaq6laBBP9aq/Y3ouVJjEfoHbRBcHBAHYcMh/w8LDrk2PvIMMq8gmopa5D4V8RmbrxGw=="],
+
+    "create-tempra": ["create-tempra@workspace:create-tempra"],
 
     "cross-spawn": ["cross-spawn@7.0.6", "", { "dependencies": { "path-key": "^3.1.0", "shebang-command": "^2.0.0", "which": "^2.0.1" } }, "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA=="],
 

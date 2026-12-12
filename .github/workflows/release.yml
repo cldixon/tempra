@@ -1,0 +1,65 @@
+name: Release
+
+# Push a tag matching instance/package.json's version (e.g. v0.1.0) to release @tempra/instance
+# and create-tempra (TEMPRA-316; tempra-dev: service/instances.md, Release). Owners' instance
+# folders depend on them; nothing here deploys anything.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # the GitHub release
+  id-token: write # npm trusted publishing
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CF_SEND_TELEMETRY: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      # Only to publish: npm trusted publishing needs the npm CLI, 11.5.1 or later.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest
+
+      - run: bun install --frozen-lockfile
+
+      - name: Check the tag matches the version
+        run: |
+          version="v$(jq -r .version instance/package.json)"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME doesn't match instance/package.json ($version)"
+            exit 1
+          fi
+
+      - run: bun run check
+
+      - name: Pack
+        run: bun run --cwd instance pack
+
+      # The packed packages as an owner meets them: a folder made by create-tempra, installing
+      # @tempra/instance from the tarball, builds and validates with `deploy --dry-run`.
+      - name: Smoke
+        run: bun run --cwd instance smoke
+
+      # npm trusted publishing: no token. Each package on npmjs.com trusts this workflow
+      # (cldixon/tempra, release.yml), and npm adds provenance.
+      - name: Publish to npm
+        run: |
+          npm publish instance/dist/tempra-instance-*.tgz --access public
+          npm publish instance/dist/create-tempra-*.tgz --access public
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" instance/dist/*.tgz --generate-notes
