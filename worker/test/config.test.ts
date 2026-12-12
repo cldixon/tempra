@@ -335,9 +335,8 @@ describe("an instance from tempra.config.json", () => {
     // No `render: true`: no render Worker (TEMPRA-245).
     expect(w.env.RENDER).toBeUndefined();
     expect(w.env.LIBRARY).toMatchObject({ worker: "acme-docs" });
-    // Nothing of the operator's: no site, portal, mail sender, aliases or origin it cannot know.
+    // Nothing of the operator's: no site, mail sender, aliases or origin it cannot know.
     expect(w.env.EMAIL).toBeUndefined();
-    expect(w.env.ADMIN_ORIGIN).toMatchObject({ value: "" });
     expect(w.env.APP_ORIGIN).toMatchObject({ value: "" });
     expect(w.env.MAIL_FROM).toMatchObject({ value: "" });
     const ns = limiterNamespaces("acme-docs");

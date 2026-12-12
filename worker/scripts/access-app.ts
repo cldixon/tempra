@@ -5,8 +5,7 @@
  * session is what lasts). Nothing else on the host is behind Access. Returns the team domain and
  * the audience tag the Worker is deployed with (`access` in tempra.config.json). Created when
  * missing, corrected when it differs, never deleted; nothing else in the account is touched. Safe
- * to run again; `dryRun` only reads and says what it would do. Modelled on the operator portal's
- * admin/scripts/access.ts. Run by the instance CLI (TEMPRA-316), from the owner's machine or CI:
+ * to run again; `dryRun` only reads and says what it would do. Run by the instance CLI (TEMPRA-316), from the owner's machine or CI:
  * the API token never reaches the Worker.
  *
  * Two policy shapes:

@@ -33,8 +33,10 @@ Access: Apps and Policies, Access: Organizations, Identity Providers and Groups 
 Read, and a Zero Trust organization on the account (free for up to 50 people). `"signin": "email"`
 needs mail sending, which an instance cannot configure yet.
 
-**Invite people.** As the owner, invite an email to one of your libraries (its Settings, Members):
-that makes the person's account. With Access sign-in, `bun run access sync` (or the next
+**Invite people.** As the owner, open Instance from the avatar's menu and invite an email there, or
+invite an email to one of your libraries (its Settings, Members). The Instance page also sets who
+may create libraries; by default an invited person works only in libraries shared with them. With
+Access sign-in, `bun run access sync` (or the next
 `bun run deploy`) adds everyone with an account or an invitation to the Access policy, so Access
 mails a PIN to them and to nobody else. They connect their own agents over OAuth.
 

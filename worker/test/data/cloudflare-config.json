@@ -56,9 +56,6 @@
         "AccountFeeds": {
           "type": "durable-object",
           "storage": "sqlite"
-        },
-        "Operator": {
-          "type": "worker"
         }
       },
       "env": {
@@ -164,10 +161,6 @@
           "type": "text",
           "value": ""
         },
-        "ADMIN_ORIGIN": {
-          "type": "text",
-          "value": ""
-        },
         "EMAIL": {
           "type": "send-email",
           "allowedSenderAddresses": ["noreply@mail.tempra.dev"]
@@ -259,9 +252,6 @@
         "AccountFeeds": {
           "type": "durable-object",
           "storage": "sqlite"
-        },
-        "Operator": {
-          "type": "worker"
         }
       },
       "env": {
@@ -367,10 +357,6 @@
           "type": "text",
           "value": "www.tempra.dev"
         },
-        "ADMIN_ORIGIN": {
-          "type": "text",
-          "value": "https://admin.tempra.dev"
-        },
         "EMAIL": {
           "type": "send-email",
           "allowedSenderAddresses": ["noreply@mail.tempra.dev"]
@@ -467,9 +453,6 @@
         "AccountFeeds": {
           "type": "durable-object",
           "storage": "sqlite"
-        },
-        "Operator": {
-          "type": "worker"
         }
       },
       "env": {
@@ -575,10 +558,6 @@
           "type": "text",
           "value": ""
         },
-        "ADMIN_ORIGIN": {
-          "type": "text",
-          "value": "https://admin-staging.tempra.dev"
-        },
         "EMAIL": {
           "type": "send-email",
           "allowedSenderAddresses": ["noreply@mail.tempra.dev"]
@@ -667,9 +646,6 @@
         "AccountFeeds": {
           "type": "durable-object",
           "storage": "sqlite"
-        },
-        "Operator": {
-          "type": "worker"
         }
       },
       "env": {
@@ -772,10 +748,6 @@
           "value": ""
         },
         "REDIRECT_HOSTS": {
-          "type": "text",
-          "value": ""
-        },
-        "ADMIN_ORIGIN": {
           "type": "text",
           "value": ""
         },

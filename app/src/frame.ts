@@ -14,4 +14,10 @@ export interface Place {
 export const NARROW = "(max-width: 900px)";
 
 /** The account's pages: the library list and the Inbox, or the account's settings. */
-export type AccountPage = "libraries" | "welcome" | "account" | "agents" | "invitations";
+export type AccountPage =
+  | "libraries"
+  | "welcome"
+  | "account"
+  | "agents"
+  | "invitations"
+  | "instance";

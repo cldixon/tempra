@@ -633,6 +633,8 @@ export function setup(
     presence,
     /** The cookie secret `app` sends. */
     ownerSession,
+    /** Requests with this session's cookie (`sessionFor`), or none. */
+    client,
     /** Awaits what requests left running after their responses. */
     settled,
   };

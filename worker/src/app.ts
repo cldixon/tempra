@@ -2,7 +2,7 @@ import { type Doc, parseMarkdown } from "@tempra/editor/doc";
 import { type Context, Hono } from "hono";
 import { routePath } from "hono/route";
 import type { KeySource } from "./access"; // TEMPRA-246
-import { registerAccessSignIn } from "./access-signin"; // TEMPRA-246
+import { registerAccessSignIn, signinMode } from "./access-signin"; // TEMPRA-246
 import { registerAccountApi } from "./account-api";
 import {
   type Accounts,
@@ -35,8 +35,9 @@ import type { JsonObject } from "./format/types";
 import { hostsFrom, ownHostnames } from "./hosts";
 import type { Images } from "./images";
 import { registerInboxApi } from "./inbox-api";
+import { instanceOps } from "./instance";
 import { registerInstanceParts } from "./instance-parts"; // TEMPRA-245
-import { deleteLibrary } from "./lifecycle";
+import { deleteAccount, deleteLibrary } from "./lifecycle";
 import type { Outbox } from "./mail-queue";
 import type { ManagedDeps } from "./managed/agent";
 import { managedAgents, type Notifications, notifying, postComment } from "./notify";
@@ -1369,8 +1370,9 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   });
 
   // ------------------------------------------------------------------ the instance's owner
-  // The owner runs the instance (TEMPRA-244; the settings page is TEMPRA-323): its people and
-  // who of them may create libraries. A session only, and the owner's alone; anyone else is 404.
+  // The owner runs the instance from the app's instance settings (TEMPRA-244, TEMPRA-323): its
+  // people, invitations and who may create libraries, sign-in, @tempra's cap and the activity
+  // numbers. A session only, and the owner's alone; anyone else, and any token, is 404.
   const instanceOwner = async (c: C) => {
     const { d, user, session } = await human(c);
     if (!session || (await d.accounts.instance()).owner !== user.id) {
@@ -1379,9 +1381,110 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     return { d, user };
   };
 
+  // The instance as its settings page shows it: sign-in, @tempra, and whether Activity has
+  // anything to show (Analytics Engine bound as USAGE).
+  app.get("/api/v1/instance", async (c) => {
+    const { d } = await instanceOwner(c);
+    const instance = await d.accounts.instance();
+    return c.json({
+      signin: signinMode(c.env),
+      agent: { on: Boolean(d.managed), daily_usd: instance.agentDailyUsd },
+      activity: Boolean((c.env as { USAGE?: unknown }).USAGE),
+    });
+  });
+
+  // @tempra's daily cap in whole US dollars; null goes back to the default.
+  app.put("/api/v1/instance/agent", async (c) => {
+    const { d } = await instanceOwner(c);
+    const body = (await c.req.json<{ daily_usd?: unknown }>().catch(() => ({}))) as {
+      daily_usd?: unknown;
+    };
+    const usd = body.daily_usd;
+    if (usd !== null && typeof usd !== "number") {
+      throw new StoreError(400, "bad_cap", "`daily_usd` is whole US dollars, 0 or more, or null.");
+    }
+    await d.accounts.setAgentDailyUsd(usd);
+    return c.json({ daily_usd: (await d.accounts.instance()).agentDailyUsd });
+  });
+
+  // Everyone with an account, then the invited emails that have none yet.
   app.get("/api/v1/instance/people", async (c) => {
     const { d } = await instanceOwner(c);
-    return c.json({ people: await d.accounts.instancePeople() });
+    const [people, invited] = await Promise.all([
+      d.accounts.instancePeople(),
+      d.accounts.invited(),
+    ]);
+    return c.json({
+      people: people.map((p) => ({
+        handle: p.handle,
+        email: p.email,
+        created: p.created,
+        owner: p.owner,
+        create_libraries: p.createLibraries,
+      })),
+      invited: invited.flatMap((i) => (i.account ? [] : [{ email: i.email, invited: i.invited }])),
+    });
+  });
+
+  // Invites an email to the instance: on the invite list, and mailed "You're in" where there is
+  // mail. `outcome` says which: invited, already (on the list before), no_mail or mail_failed.
+  app.post("/api/v1/instance/invites", async (c) => {
+    const { d } = await instanceOwner(c);
+    const body = (await c.req.json<{ email?: unknown }>().catch(() => ({}))) as {
+      email?: unknown;
+    };
+    const email = typeof body.email === "string" ? body.email : "";
+    const outcome = await instanceOps(d, new URL(c.req.url).origin).invite(email);
+    if (outcome === "bad_email") {
+      throw new StoreError(400, "bad_email", "That is not an email address.");
+    }
+    return c.json(
+      { email: email.trim().toLowerCase(), outcome },
+      outcome === "already" ? 200 : 201,
+    );
+  });
+
+  // Takes an email off the invite list. An account it made stays: remove the person for that.
+  app.delete("/api/v1/instance/invites/:email", async (c) => {
+    const { d } = await instanceOwner(c);
+    if (!(await d.accounts.uninviteEmail(c.req.param("email")))) {
+      throw new StoreError(404, "not_invited", "That email is not on the invite list.");
+    }
+    return c.body(null, 204);
+  });
+
+  // Removes a person from the instance (tempra-dev service/instances.md, People): their account
+  // goes as when they delete it themselves (sessions, tokens, connections, memberships), and
+  // their email leaves the invite list, so they can no longer sign in. Never the owner, and not
+  // while they own a library: the owner sees whose it is first (409).
+  app.delete("/api/v1/instance/people/:handle", async (c) => {
+    const { d, user } = await instanceOwner(c);
+    const person = await d.accounts.findAccount({ handle: c.req.param("handle") });
+    if (!person) throw new StoreError(404, "no_account", "No such person here.");
+    if (person.id === user.id) {
+      throw new StoreError(409, "instance_owner", "The owner cannot be removed.");
+    }
+    const owned = await d.accounts.libraries(person.id);
+    if (owned.length > 0) {
+      throw new StoreError(
+        409,
+        "owns_libraries",
+        `@${person.handle} owns ${owned.length === 1 ? "a library" : `${owned.length} libraries`}: delete or transfer ${owned.length === 1 ? "it" : "them"} first.`,
+      );
+    }
+    await deleteAccount(d, c.env.OAUTH_PROVIDER, person);
+    await d.accounts.uninviteEmail(person.email);
+    return c.body(null, 204);
+  });
+
+  // People seen in the last day, 7 days and 30 days, with the totals; only where Activity is
+  // shown (USAGE bound), else 404.
+  app.get("/api/v1/instance/activity", async (c) => {
+    const { d } = await instanceOwner(c);
+    if (!(c.env as { USAGE?: unknown }).USAGE) {
+      throw new StoreError(404, "no_activity", "Activity is off on this instance.");
+    }
+    return c.json(await instanceOps(d, new URL(c.req.url).origin).activity());
   });
 
   app.put("/api/v1/instance/people/:handle", async (c) => {

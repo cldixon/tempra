@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import AccountMenu from "./src/AccountMenu.svelte";
+import AccountSettingsSidebar from "./src/AccountSettingsSidebar.svelte";
 import { cache } from "./src/api";
 import { chosenLibrary } from "./src/pages/account";
 import ConnectSteps from "./src/pages/ConnectSteps.svelte";
+import Instance from "./src/pages/Instance.svelte";
 import Invitations from "./src/pages/Invitations.svelte";
 import { slugFrom } from "./src/pages/libraries";
 import Members from "./src/pages/Members.svelte";
@@ -184,6 +187,134 @@ describe("drawn", () => {
     expect(dialog?.querySelector("h2")?.textContent).toBe("Change @bob's access?");
     expect(text(dialog?.querySelector(".confirm-body") as Element)).toBe(
       "@bob and their agents will read and write here, from their next request.",
+    );
+  });
+});
+
+describe("the instance's settings (TEMPRA-323)", () => {
+  const INSTANCE = {
+    "/api/v1/instance": {
+      signin: "email",
+      agent: { on: true, daily_usd: 5 },
+      activity: true,
+    },
+    "/api/v1/instance/people": {
+      people: [
+        {
+          handle: "ann",
+          email: "ann@example.com",
+          created: "2026-10-01T00:00:00Z",
+          owner: true,
+          create_libraries: true,
+        },
+        {
+          handle: "bob",
+          email: "bob@example.com",
+          created: "2026-11-02T00:00:00Z",
+          owner: false,
+          create_libraries: false,
+        },
+      ],
+      invited: [{ email: "cat@example.com", invited: "2026-11-20T00:00:00Z" }],
+    },
+    "/api/v1/instance/activity": {
+      accounts: 2,
+      libraries: 3,
+      people: { day: 1, week: 2, month: 2 },
+      agents: { day: 0, week: 1, month: 4 },
+    },
+  };
+
+  test("People, Instance with its parts, and Activity", async () => {
+    cache.drop("instance");
+    restore = serve({
+      ...INSTANCE,
+      "/api/v1/instance/parts": {
+        parts: [
+          { id: "email", on: false, label: "Email", detail: "Invitations are links you copy." },
+          { id: "usage", on: true, label: "Analytics Engine", detail: "" },
+        ],
+      },
+    });
+    const { host } = draw(Instance, {});
+    await settle(10);
+    expect([...host.querySelectorAll("h2")].map((h) => h.textContent)).toEqual([
+      "People",
+      "Instance",
+      "Activity",
+    ]);
+    const names = [...host.querySelectorAll("table.people td.name")].map(text);
+    expect(names).toEqual(["@ann ann@example.com", "@bob bob@example.com"]);
+    const boxes = [...host.querySelectorAll<HTMLInputElement>("table.people input[type=checkbox]")];
+    // The owner always may, and the switch says so without being one to flip.
+    expect(boxes.map((b) => [b.checked, b.disabled])).toEqual([
+      [true, true],
+      [false, false],
+    ]);
+    const rows = [...host.querySelectorAll("table.people tbody tr")].map(text);
+    expect(rows[0]).toContain("Owner");
+    expect(rows[1]).toContain("Remove…");
+    expect(text(host.querySelector("ul.invited li") as Element)).toBe(
+      "cat@example.com, invited Nov 20 Withdraw…",
+    );
+    expect([...host.querySelectorAll("ul.parts li")].map(text)).toEqual([
+      "Email: off Invitations are links you copy.",
+      "Analytics Engine: on",
+    ]);
+    expect(host.querySelector<HTMLInputElement>('input[name="daily_usd"]')?.value).toBe("5");
+    const cells = (tr: Element) => [...tr.querySelectorAll("td")].map(text).join(" ");
+    expect([...host.querySelectorAll("table.activity tbody tr")].map(cells)).toEqual([
+      "People 1 2 2",
+      "Agents 0 1 4",
+    ]);
+    // Removing someone asks first, and says what it ends.
+    const remove = [...host.querySelectorAll("button")].find((b) => b.textContent === "Remove…");
+    remove?.click();
+    await settle();
+    const dialog = document.querySelector("dialog");
+    expect(dialog?.querySelector("h2")?.textContent).toBe("Remove @bob?");
+    expect(text(dialog?.querySelector(".confirm-body") as Element)).toContain(
+      "They cannot sign in again unless you invite them.",
+    );
+  });
+
+  test("no parts route (404), no Activity: both left out", async () => {
+    cache.drop("instance");
+    restore = serve({
+      ...INSTANCE,
+      "/api/v1/instance": { signin: "access", agent: { on: false, daily_usd: 5 }, activity: false },
+    });
+    const { host } = draw(Instance, {});
+    await settle(10);
+    expect([...host.querySelectorAll("h2")].map((h) => h.textContent)).toEqual([
+      "People",
+      "Instance",
+    ]);
+    expect(host.querySelector("ul.parts")).toBeNull();
+    expect(host.querySelector("table.activity")).toBeNull();
+    expect(text(host)).toContain("Sign-in: Cloudflare Access");
+    expect(text(host)).toContain("@tempra: off");
+  });
+
+  test("offered to the instance's owner alone: the avatar's menu and the settings' sidebar", async () => {
+    const me = { handle: "bob", email: "bob@example.com", actor: "human:bob" };
+    const links = (host: Element) =>
+      [...host.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    const menu = async (owner: boolean) => {
+      document.body.innerHTML = "";
+      draw(AccountMenu, { me: { ...me, owner } });
+      document.querySelector<HTMLButtonElement>("button.avatar")?.click();
+      await settle();
+      return links(document.body);
+    };
+    expect(await menu(false)).toContain("/agents");
+    expect(await menu(false)).not.toContain("/instance");
+    expect(await menu(true)).toContain("/instance");
+    expect(links(draw(AccountSettingsSidebar, { page: "account" }).host)).not.toContain(
+      "/instance",
+    );
+    expect(links(draw(AccountSettingsSidebar, { page: "instance", owner: true }).host)).toContain(
+      "/instance",
     );
   });
 });

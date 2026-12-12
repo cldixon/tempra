@@ -399,6 +399,14 @@ export function registerUiRoutes<E extends AppEnv>(
   for (const path of ["/welcome", "/agents", "/account", "/invitations"]) {
     get(path, shell);
   }
+  // The instance's settings (TEMPRA-323): its owner's alone; anyone else gets a 404, as the API
+  // under /api/v1/instance/ answers them.
+  get("/instance", async (p) => {
+    if ((await p.deps.accounts.instance()).owner !== p.user.id) {
+      throw new StoreError(404, "no_route", "No such route.");
+    }
+    return shell(p);
+  });
   // The design components' catalogue (TEMPRA-252), for local dev only: a 404 everywhere else,
   // before sign-in is asked for.
   app.get("/_dev/design", async (c, next) => {

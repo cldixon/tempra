@@ -4,9 +4,8 @@
  * `Cf-Access-Jwt-Assertion`. The Worker checks that token itself before trusting the email in it,
  * so a request that did not come through the application (none made, a wrong one, or a forged
  * header) gets nothing: RS256 against the team's published keys, the application's audience tag,
- * the team as issuer, and the times. Copied from the operator's portal (admin/src/access.ts),
- * which also pins one email; here any verified email is returned and the Worker decides who may
- * come in (access-signin.ts). Free of Worker APIs.
+ * the team as issuer, and the times. Any verified email is returned and the Worker decides who
+ * may come in (access-signin.ts). Free of Worker APIs.
  */
 
 export interface AccessApp {
