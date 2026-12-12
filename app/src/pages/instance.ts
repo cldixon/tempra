@@ -76,18 +76,34 @@ export const SIGNIN_WORDS: Record<InstanceInfo["signin"], string> = {
   access: "Cloudflare Access",
 };
 
-/** What the page says after an invitation, by the server's outcome. */
-export function invitedWords(email: string, outcome: string, signin: InstanceInfo["signin"]) {
+/** Whether the instance sends mail, by its optional parts; unknown (no parts route) is no. */
+export function mailOn(parts: Part[] | null): boolean {
+  return parts?.find((p) => p.id === "email")?.on ?? false;
+}
+
+/** How an invited person comes in: the instance's address, then sign-in with that email. */
+function signInThere(origin: string, signin: InstanceInfo["signin"]): string {
+  return `Send them ${origin}: they sign in there with this address${signin === "access" ? ", and Cloudflare mails them a one-time PIN" : ""}.`;
+}
+
+/**
+ * What the page says after an invitation, by the server's outcome. Where no mail went out, it
+ * says what to send the person: the instance's address, where they sign in with the email invited.
+ */
+export function invitedWords(
+  email: string,
+  outcome: string,
+  signin: InstanceInfo["signin"],
+  origin: string,
+) {
   switch (outcome) {
     case "invited":
       return `Invited ${email}. They have an email with a link that signs them in.`;
     case "already":
       return `${email} was invited already.`;
     case "mail_failed":
-      return `Invited ${email}, but the email did not go out. They can sign in with this address.`;
+      return `Invited ${email}, but the email did not go out. ${signInThere(origin, signin)}`;
     default:
-      return signin === "access"
-        ? `Invited ${email}. They sign in with this address through Cloudflare Access.`
-        : `Invited ${email}. This instance sends no email: tell them to sign in with this address.`;
+      return `Invited ${email}. This instance sends no email. ${signInThere(origin, signin)}`;
   }
 }

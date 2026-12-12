@@ -5,7 +5,7 @@
  * file connects them to the terminal, cf and the machine. `tempra help` lists them.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cloudflareApi } from "../../worker/scripts/access-app.ts";
 import { cf, setCfDir } from "../../worker/scripts/cf-run.ts";
@@ -28,11 +28,12 @@ const ctx: Ctx = {
   env: process.env,
   log: (line) => console.log(line),
   cf,
-  async run(cmd) {
+  async run(cmd, opts = {}) {
     const p = Bun.spawn(cmd, {
       cwd: dir,
       env: process.env,
-      stdin: "inherit",
+      // Quiet, nothing can be seen to answer: a prompt gets no terminal and fails instead.
+      stdin: opts.quiet ? "ignore" : "inherit",
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -40,7 +41,7 @@ const ctx: Ctx = {
     const tee = async (from: ReadableStream<Uint8Array>, to: NodeJS.WriteStream) => {
       const decoder = new TextDecoder();
       for await (const chunk of from) {
-        to.write(chunk);
+        if (!opts.quiet) to.write(chunk);
         output += decoder.decode(chunk, { stream: true });
       }
     };
@@ -78,19 +79,11 @@ const ctx: Ctx = {
       return { code: 127, output: "" };
     }
   },
-  async subdomain() {
-    // cf has no command for the workers.dev subdomain; an API token (CI) can read it.
+  async tokenApi() {
+    // cf has no command for some calls (the workers.dev subdomain); an API token reaches them.
     const token = process.env.CLOUDFLARE_API_TOKEN;
     const account = token ? await accountId() : null;
-    if (!token || !account) return undefined;
-    try {
-      const sub = (await cloudflareApi(account, token)("GET", "/workers/subdomain")) as {
-        subdomain?: string;
-      } | null;
-      return sub?.subdomain || null;
-    } catch {
-      return undefined;
-    }
+    return token && account ? cloudflareApi(account, token) : null;
   },
   async open(url) {
     if (!process.stdout.isTTY || process.env.CI) return;
@@ -110,6 +103,13 @@ const ctx: Ctx = {
     writeFileSync(path, text);
   },
   exists: existsSync,
+  readFile: (path) => {
+    try {
+      return readFileSync(path, "utf-8");
+    } catch {
+      return null;
+    }
+  },
 };
 
 /** CLOUDFLARE_ACCOUNT_ID, else the one account cf's session reaches, else null. */

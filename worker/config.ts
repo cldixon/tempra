@@ -30,6 +30,12 @@ export interface AccessSettings {
   aud: string;
 }
 
+/** Where an instance's mail comes from. */
+export interface MailSettings {
+  /** The sending address, such as `noreply@mail.docs.example.com`. */
+  from: string;
+}
+
 /** An instance's `tempra.config.json`. */
 export interface TempraFile {
   /** The Worker's name; also names every resource the instance makes. */
@@ -45,6 +51,12 @@ export interface TempraFile {
   signin?: Signin;
   /** The Access application, when `signin` is "access". */
   access?: AccessSettings;
+  /**
+   * Mail (TEMPRA-245): the address the instance sends from, on a domain onboarded for Cloudflare
+   * Email Sending (`tempra mail setup` does it). With it the Worker binds EMAIL, MAIL_QUEUE and the
+   * 5-minute cron; without it no mail is sent. `mailFrom`, the operator's own setting, wins.
+   */
+  mail?: MailSettings;
   /**
    * Whether the instance runs the diagram render Worker (TEMPRA-245): true binds RENDER to
    * `renderWorker` outside local dev; without it there is no RENDER, and the app still draws
@@ -212,6 +224,10 @@ export function resolveDeployment(s: TempraSettings): Deployment {
     throw new Error(`signin must be "access" or "email", not ${JSON.stringify(s.signin)}`);
   }
   const access = resolveAccess(s.access);
+  const mailFrom = s.mailFrom || s.mail?.from || undefined;
+  if (mailFrom !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailFrom)) {
+    throw new Error(`mail.from must be an email address, not ${JSON.stringify(mailFrom)}`);
+  }
   return {
     name: w,
     ...(s.title !== undefined && { title: s.title }),
@@ -232,7 +248,7 @@ export function resolveDeployment(s: TempraSettings): Deployment {
     queue: s.queues?.sweep ?? `${w}-sweep`,
     agentQueue: s.queues?.agent ?? `${w}-agent`,
     mailQueue: s.queues?.mail ?? `${w}-mail`,
-    ...(s.mailFrom && { mailFrom: s.mailFrom }),
+    ...(mailFrom && { mailFrom }),
     ...(s.inboundMail && { inboundMail: s.inboundMail }),
     ...(s.edgeRules && { edgeRules: s.edgeRules }),
     usage: s.usage ?? datasetName(w),
@@ -460,7 +476,7 @@ function node(): NodeModules {
 }
 
 /** Environment variables that override the file, for CI. */
-export const ENV: Record<Exclude<keyof TempraFile, "access">, string> = {
+export const ENV: Record<Exclude<keyof TempraFile, "access" | "mail">, string> = {
   worker: "TEMPRA_WORKER",
   domain: "TEMPRA_DOMAIN",
   title: "TEMPRA_TITLE",
@@ -473,6 +489,9 @@ export const ACCESS_ENV: Record<keyof AccessSettings, string> = {
   team: "TEMPRA_ACCESS_TEAM",
   aud: "TEMPRA_ACCESS_AUD",
 };
+
+/** The environment variable that overrides the file's `mail.from`; "" turns mail off. */
+export const MAIL_ENV = "TEMPRA_MAIL_FROM";
 
 /** The settings file's path: tempra.config.json in `dir`, or the file TEMPRA_CONFIG names. */
 export function configPath(dir: string, env = processEnv()): string {
@@ -539,6 +558,8 @@ export function loadTempraConfig(
     const merged = { ...file?.access, ...accessEnv };
     overrides.access = merged.team || merged.aud ? merged : undefined;
   }
+  const mailEnv = env[MAIL_ENV];
+  if (mailEnv !== undefined) overrides.mail = mailEnv.trim() ? { from: mailEnv.trim() } : undefined;
   if (!file && overrides.worker === undefined && !allowDefaults) {
     throw new Error(
       `No ${CONFIG_FILE} in ${dir}. Copy tempra.config.example.json to ${CONFIG_FILE}, or set TEMPRA_WORKER (and TEMPRA_DOMAIN) in the environment.`,

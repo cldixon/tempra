@@ -10,7 +10,9 @@ import {
   inCi,
   instanceUrl,
   main,
+  migrationsSummary,
   newSetupCode,
+  subdomainFromUrl,
   takeFlags,
   tokenUrl,
   zoneCandidates,
@@ -60,6 +62,20 @@ interface Account {
   queues?: string[];
   /** Fail creating an Access application (not for want of permission) this many times. */
   appCreateFailures?: number;
+  /** Other Workers in the account, as `cf workers list` answers (each with its workers.dev URL). */
+  workers?: { name: string; subdomain?: { enabled?: boolean; url?: string } }[];
+  /** Zero Trust organization creation refused (not the name, not permission). */
+  orgCreateRefused?: boolean;
+  /** Email Sending: the sending domains each zone has, and whether their DNS is ready. */
+  sending?: { name: string; zone: string; ready?: boolean }[];
+  /** Refuse onboarding a sending domain. */
+  sendingCreateRefused?: boolean;
+  /** Refuse fixing a sending domain's DNS. */
+  dnsFixRefused?: boolean;
+  /** KV namespaces in the account. */
+  kv?: { id: string; title: string }[];
+  /** An R2 bucket that already exists. */
+  bucketsExisting?: string[];
 }
 
 /**
@@ -71,8 +87,21 @@ function fakeCloudflare(a: Account = {}) {
     db: null as Database | null,
     dbId: null as string | null,
     migrated: false,
-    buckets: [] as string[],
+    buckets: [...(a.bucketsExisting ?? [])] as string[],
     queues: [...(a.queues ?? [])],
+    workers: [...(a.workers ?? [])] as {
+      name: string;
+      subdomain?: { enabled?: boolean; url?: string };
+      deployed_on?: string;
+    }[],
+    sending: [...(a.sending ?? [])].map((x, i) => ({ id: `snd-${i}`, ...x })) as {
+      id: string;
+      name: string;
+      zone: string;
+      ready?: boolean;
+    }[],
+    kv: [...(a.kv ?? [])],
+    versions: [] as { id: string; annotations: Record<string, string> }[],
     team: a.team === undefined ? "acme.cloudflareaccess.com" : a.team,
     idps: [...(a.idps ?? [{ id: "otp", type: "onetimepin" }])],
     policies: [...(a.policies ?? [])],
@@ -111,7 +140,99 @@ function fakeCloudflare(a: Account = {}) {
     if (on("auth whoami")) return JSON.stringify(whoami);
     if (on("zones list")) {
       const name = args[args.indexOf("--name") + 1];
-      return JSON.stringify((a.zones ?? []).filter((z) => z.name === name));
+      return JSON.stringify(
+        (a.zones ?? []).filter((z) => z.name === name).map((z) => ({ id: `zone-${z.name}`, ...z })),
+      );
+    }
+    if (on("workers list")) return JSON.stringify(state.workers);
+    if (on("workers get")) {
+      const w = state.workers.find((x) => x.name === args[2]);
+      if (!w) throw new Error("cf workers get exited 1: [10007] This Worker does not exist");
+      return JSON.stringify({ id: `w-${w.name}`, ...w });
+    }
+    if (on("workers delete")) {
+      state.workers = state.workers.filter((x) => x.name !== args[2]);
+      events.push(`delete worker ${args[2]}`);
+      return "{}";
+    }
+    if (on("workers deployments list")) {
+      const live = state.versions[0];
+      return JSON.stringify({
+        deployments: live ? [{ versions: [{ version_id: live.id, percentage: 100 }] }] : [],
+      });
+    }
+    if (on("workers versions list")) return JSON.stringify(state.versions);
+    const zoneOf = () => args[args.indexOf("-z") + 1]?.replace(/^zone-/, "");
+    if (on("email-sending subdomains list")) {
+      return JSON.stringify(
+        state.sending
+          .filter((x) => x.zone === zoneOf())
+          .map((x) => ({ id: x.id, name: x.name, enabled: true })),
+      );
+    }
+    if (on("email-sending subdomains create")) {
+      if (a.sendingCreateRefused) {
+        throw new Error(
+          "cf email-sending subdomains create exited 1:\n│ [2010] Email Sending is not available on this account",
+        );
+      }
+      const name = args[args.indexOf("--name") + 1] ?? "";
+      const made = { id: `snd-${state.sending.length}`, name, zone: zoneOf() ?? "" };
+      state.sending.push(made);
+      events.push(`onboard sending ${name}`);
+      return JSON.stringify({ id: made.id, name, enabled: true });
+    }
+    if (on("email-sending subdomains dns status")) {
+      const x = state.sending.find((y) => y.id === args[4]);
+      return JSON.stringify({ status: x?.ready ? "ready" : "missing", errors: [] });
+    }
+    if (on("email-sending subdomains dns fix")) {
+      if (a.dnsFixRefused) {
+        throw new Error(
+          "cf email-sending subdomains dns fix exited 1:\n│ [409] multiple SPF records",
+        );
+      }
+      const x = state.sending.find((y) => y.id === args[4]);
+      if (x) x.ready = true;
+      events.push(`fix dns ${x?.name}`);
+      return "{}";
+    }
+    if (on("kv namespaces list")) return JSON.stringify(state.kv);
+    if (on("kv namespaces delete")) {
+      state.kv = state.kv.filter((k) => k.id !== args[3]);
+      events.push(`delete kv ${args[3]}`);
+      return "{}";
+    }
+    if (on("queues delete")) {
+      state.queues = state.queues.filter((q) => `q-${q}` !== args[2]);
+      events.push(`delete queue ${args[2]}`);
+      return "{}";
+    }
+    if (on("d1 delete")) {
+      state.dbId = null;
+      state.db = null;
+      events.push(`delete d1 ${args[2]}`);
+      return "{}";
+    }
+    if (on("r2 objects bulk-delete")) {
+      events.push(`empty bucket ${args[args.indexOf("--bucket-name") + 1]}`);
+      return JSON.stringify({ id: "job1", status: "RUNNING" });
+    }
+    if (on("r2 buckets jobs get")) return JSON.stringify({ id: "job1", status: "COMPLETED" });
+    if (on("r2 buckets delete")) {
+      state.buckets = state.buckets.filter((b) => b !== args[3]);
+      events.push(`delete bucket ${args[3]}`);
+      return "{}";
+    }
+    if (on("zero-trust access applications delete")) {
+      state.apps = state.apps.filter((x) => x.id !== args[4]);
+      events.push(`delete app ${args[4]}`);
+      return "{}";
+    }
+    if (on("zero-trust access policies delete")) {
+      state.policies = state.policies.filter((x) => x.id !== args[4]);
+      events.push(`delete policy ${args[4]}`);
+      return "{}";
     }
     if (on("r2 buckets list")) {
       if (a.r2) throw a.r2;
@@ -153,7 +274,9 @@ function fakeCloudflare(a: Account = {}) {
       return JSON.stringify([{ results: [], success: true, meta: { changes: r.changes } }]);
     }
     if (on("queues list"))
-      return JSON.stringify(state.queues.map((queue_name) => ({ queue_name })));
+      return JSON.stringify(
+        state.queues.map((queue_name) => ({ queue_name, queue_id: `q-${queue_name}` })),
+      );
     if (on("queues create")) {
       state.queues.push(args.at(-1) ?? "");
       events.push(`create queue ${args.at(-1)}`);
@@ -177,6 +300,11 @@ function fakeCloudflare(a: Account = {}) {
     }
     if (on("zero-trust organization create")) {
       const b = body(args);
+      if (a.orgCreateRefused) {
+        throw new Error(
+          "cf zero-trust organization create exited 1:\n│ [12006] a Zero Trust plan must be chosen first",
+        );
+      }
       state.team = String(b.auth_domain);
       events.push(`create organization ${state.team}`);
       return JSON.stringify({ auth_domain: state.team, name: b.name });
@@ -235,10 +363,17 @@ interface Options extends Account {
   deployCode?: number;
   /** Answers to questions, in order; null: no terminal. */
   answers?: (string | null)[] | null;
-  /** The workers.dev subdomain as Ctx.subdomain reads it. */
+  /**
+   * An API token's view of the account's workers.dev subdomain (Ctx.tokenApi): a name, null for
+   * none; undefined: no token, so only `cf workers list` can tell.
+   */
   subdomain?: string | null | undefined;
+  /** Files Ctx.readFile reads, by path (package.json of the package and of the folder). */
+  readable?: Record<string, string>;
   /** What gh and git answer. */
   gh?: { installed?: boolean; signedIn?: boolean; remote?: string | null; fail?: boolean };
+  /** Answers a command run with the terminal before the default (bun add, bunx tempra). */
+  run?: (cmd: string[]) => { code: number; output: string } | undefined;
 }
 
 /** A folder and a Ctx whose cf, terminal and machine are stand-ins that record what was asked. */
@@ -256,12 +391,16 @@ function harness(o: Options = {}) {
   const cloud = fakeCloudflare({ zones: [{ name: "acme.dev", status: "active" }], ...o });
   const cfCalls: string[][] = [];
   const runs: string[][] = [];
+  const quietRuns: string[][] = [];
+  const run = o.run;
   const execs: { cmd: string[]; input?: string }[] = [];
   const logs: string[] = [];
   const asked: { q: string; secret: boolean }[] = [];
   const opened: string[] = [];
   const files = new Map<string, string>();
   const answers = o.answers === undefined ? null : o.answers;
+  let tokenSub = o.subdomain ?? null;
+  const readable = new Map(Object.entries(o.readable ?? {}));
   const gh = { installed: true, signedIn: true, remote: "git@github.com:acme/docs.git", ...o.gh };
   const ctx: Ctx = {
     dir,
@@ -272,12 +411,30 @@ function harness(o: Options = {}) {
       cfCalls.push(args);
       return cloud.cf(args);
     },
-    async run(cmd) {
+    async run(cmd, opts = {}) {
       runs.push(cmd);
+      if (opts.quiet) quietRuns.push(cmd);
+      const runOwn = run?.(cmd);
+      if (runOwn) return runOwn;
       if (cmd.includes("deploy") && !cmd.includes("--dry-run") && (o.deployCode ?? 0) === 0) {
         // What the Worker was deployed with: the settings as they are now.
         const saved = JSON.parse(readFileSync(join(dir, "tempra.config.json"), "utf-8"));
-        cloud.events.push(`deploy${saved.access ? ` with access ${saved.access.aud}` : ""}`);
+        cloud.events.push(
+          `deploy${saved.access ? ` with access ${saved.access.aud}` : ""}${saved.mail ? ` with mail ${saved.mail.from}` : ""}`,
+        );
+        const name = String(saved.worker);
+        const tag = cmd[cmd.indexOf("--tag") + 1];
+        cloud.state.versions.unshift({
+          id: `ver-${cloud.state.versions.length + 1}`,
+          annotations: cmd.includes("--tag") && tag ? { "workers/tag": tag } : {},
+        });
+        if (!cloud.state.workers.some((w) => w.name === name)) {
+          cloud.state.workers.push({
+            name,
+            deployed_on: "2026-12-12T10:00:00Z",
+            subdomain: { enabled: !saved.domain, url: `https://${name}.acme.workers.dev` },
+          });
+        }
       }
       return {
         code: o.deployCode ?? 0,
@@ -305,9 +462,21 @@ function harness(o: Options = {}) {
       if (answers === null) return null;
       return answers.shift() ?? "";
     },
-    async subdomain() {
-      return o.subdomain;
+    async tokenApi() {
+      if (o.subdomain === undefined) return null;
+      return async (method, path, body) => {
+        cfCalls.push(["(api)", method, path]);
+        if (path !== "/workers/subdomain") throw new Error(`unexpected api ${method} ${path}`);
+        if (method === "PUT") {
+          tokenSub = (body as { subdomain: string }).subdomain;
+          cloud.events.push(`register subdomain ${tokenSub}`);
+          return { subdomain: tokenSub };
+        }
+        if (!tokenSub) throw new Error("GET /workers/subdomain: 404 10007 no subdomain.");
+        return { subdomain: tokenSub };
+      };
     },
+    readFile: (path) => readable.get(path) ?? null,
     async open(url) {
       opened.push(url);
     },
@@ -325,7 +494,23 @@ function harness(o: Options = {}) {
       )
       .get() as { email: string; handle: string; actor: string } | null;
   };
-  return { ctx, dir, cfCalls, runs, execs, logs, asked, opened, out, files, cloud, saved, owner };
+  return {
+    ctx,
+    dir,
+    cfCalls,
+    runs,
+    quietRuns,
+    execs,
+    logs,
+    asked,
+    opened,
+    out,
+    files,
+    cloud,
+    saved,
+    owner,
+    readable,
+  };
 }
 
 const calls = (h: { cfCalls: string[][] }, start: string) =>
@@ -604,7 +789,9 @@ describe("setup: one command, one deploy, then sign in", () => {
     // No setup code on this path, and the last line says where to sign in.
     expect(calls(h, "workers secrets")).toEqual([]);
     expect(h.out()).not.toMatch(CODE);
-    expect(h.logs.at(-1)).toBe("\nOpen https://docs.acme.dev and sign in as owner@example.com.");
+    expect(h.logs.at(-1)).toBe(
+      "\nOpen https://docs.acme.dev and sign in as owner@example.com (Cloudflare mails you a one-time PIN).",
+    );
   });
 
   test("the Access policy admits anyone with a PIN; the Worker decides who is invited", async () => {
@@ -785,8 +972,88 @@ describe("setup: one command, one deploy, then sign in", () => {
     ]);
     expect(h.runs).toHaveLength(2);
     expect(h.logs.at(-1)).toBe(
-      "\nOpen https://acme-docs.acme.workers.dev and sign in as owner@example.com.",
+      "\nOpen https://acme-docs.acme.workers.dev and sign in as owner@example.com (Cloudflare mails you a one-time PIN).",
     );
+  });
+
+  test("workers.dev with only a login: the subdomain from another Worker's URL, one deploy", async () => {
+    const h = harness({
+      config: { worker: "acme-docs", signin: "access" },
+      workers: [
+        { name: "blog", subdomain: { enabled: true, url: "https://blog.acme.workers.dev" } },
+      ],
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(calls(h, "workers list")).not.toEqual([]);
+    expect(
+      h.cloud.events.filter((e) => e.startsWith("create app") || e.startsWith("deploy")),
+    ).toEqual([
+      "create app acme-docs.acme.workers.dev/sign-in/access",
+      "deploy with access aud123",
+    ]);
+    expect(h.runs).toHaveLength(1);
+  });
+
+  test("no workers.dev subdomain: --subdomain registers one with a token, then one deploy", async () => {
+    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: null });
+    expect(
+      await main(["setup", "--email", "owner@example.com", "--subdomain", "acme"], h.ctx),
+    ).toBe(0);
+    expect(h.out()).toContain("register acme.workers.dev as the account's workers.dev subdomain");
+    expect(
+      h.cloud.events.filter(
+        (e) => e.startsWith("register") || e.startsWith("create app") || e.startsWith("deploy"),
+      ),
+    ).toEqual([
+      "register subdomain acme",
+      "create app acme-docs.acme.workers.dev/sign-in/access",
+      "deploy with access aud123",
+    ]);
+  });
+
+  test("no workers.dev subdomain and no --subdomain: a gap that says both ways out", async () => {
+    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: null });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("--subdomain <name>");
+    expect(h.out()).toContain("workers-and-pages");
+    expect(changes(h)).toEqual([]);
+    expect(await main(["setup", "--subdomain", "Not_ok"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("a workers.dev subdomain is lowercase");
+  });
+
+  test("setup deploys quietly, with cf's output shown only when the deploy fails", async () => {
+    const ok = harness();
+    expect(await main(["setup", "--email", "owner@example.com"], ok.ctx)).toBe(0);
+    expect(ok.quietRuns).toHaveLength(1);
+    expect(ok.out()).not.toContain("Uploaded acme-docs");
+    const bad = harness({
+      deployCode: 1,
+      deployOutput: "Building\n✘ [ERROR] binding EMAIL is wrong",
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], bad.ctx)).toBe(1);
+    expect(bad.out()).toContain("✘ [ERROR] binding EMAIL is wrong");
+    expect(bad.logs.at(-1)).toBe("cf deploy failed (exit 1).");
+  });
+
+  test("a deploy refused for want of a workers.dev subdomain says how to get one", async () => {
+    const h = harness({
+      config: { worker: "acme-docs", signin: "email" },
+      deployCode: 1,
+      deployOutput: "You need to register a workers.dev subdomain before publishing to workers.dev",
+    });
+    expect(await main(["deploy"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("This account has no workers.dev subdomain yet");
+  });
+
+  test("no Zero Trust organization and Cloudflare will not make one: what to click, exactly", async () => {
+    const h = harness({ team: null, orgCreateRefused: true });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("[12006] a Zero Trust plan must be chosen first");
+    expect(h.out()).toContain("https://one.dash.cloudflare.com/");
+    expect(h.out()).toContain("team name acme-docs");
+    expect(h.out()).toContain("Zero Trust Free plan");
+    expect(h.out()).toContain("bun run setup");
+    expect(h.runs).toEqual([]);
   });
 
   test("an application refused before the Worker exists: deploy, make it, deploy again", async () => {
@@ -925,7 +1192,304 @@ describe("setup: the setup code is the fallback", () => {
     expect(await main(["setup"], h.ctx)).toBe(0);
     expect(calls(h, "workers secrets update")).toEqual([]);
     expect(h.asked).toEqual([]);
-    expect(h.logs.at(-1)).toBe("\nOpen https://docs.acme.dev and sign in.");
+    expect(h.logs.at(-1)).toBe(
+      "\nOpen https://docs.acme.dev and sign in (Cloudflare mails you a one-time PIN).",
+    );
+  });
+});
+
+describe("deploy: the version", () => {
+  const pkg = (version: string, peers = { cf: "1.0.0-beta.9", wrangler: "4.0.0" }) =>
+    JSON.stringify({ name: "@tempra/instance", version, peerDependencies: peers });
+
+  test("each deploy is tagged with the installed version, unless a tag is given", async () => {
+    const h = harness({
+      config: { worker: "acme-docs", signin: "email" },
+      readable: { "/pkg/package.json": pkg("0.3.0") },
+    });
+    expect(await main(["deploy"], h.ctx)).toBe(0);
+    expect(h.runs.at(-1)).toEqual(["bunx", "cf", "deploy", "--tag", "v0.3.0"]);
+    expect(await main(["deploy", "--tag", "mine"], h.ctx)).toBe(0);
+    expect(h.runs.at(-1)).toEqual(["bunx", "cf", "deploy", "--tag", "mine"]);
+    // From the repository there is no package version: no tag.
+    const repo = harness({ config: { worker: "acme-docs", signin: "email" } });
+    expect(await main(["deploy"], repo.ctx)).toBe(0);
+    expect(repo.runs.at(-1)).toEqual(["bunx", "cf", "deploy"]);
+  });
+
+  test("the migrations are said in one line", () => {
+    expect(migrationsSummary("[]")).toBe("up to date");
+    expect(migrationsSummary('[{"name":"0001.sql"},{"name":"0002.sql"}]')).toBe(
+      "applied 2 migrations",
+    );
+    expect(migrationsSummary("Migrations applied\n✅ 0042_x.sql\n")).toBe("✅ 0042_x.sql");
+  });
+
+  test("update installs the latest, pins cf and wrangler as it does, and deploys with its CLI", async () => {
+    let version = "0.2.0";
+    const h = harness({
+      config: { worker: "acme-docs", signin: "email" },
+      run: (cmd) => {
+        if (cmd.join(" ") === "bun add @tempra/instance@latest") {
+          version = "0.3.0";
+          h.readable.set(
+            "/pkg/package.json",
+            pkg(version, { cf: "1.0.0-beta.10", wrangler: "4.1.0" }),
+          );
+        }
+        return cmd[0] === "bun" || cmd[1] === "tempra" ? { code: 0, output: "" } : undefined;
+      },
+    });
+    h.readable.set("/pkg/package.json", pkg(version));
+    h.readable.set(
+      join(h.dir, "package.json"),
+      JSON.stringify({ dependencies: { cf: "1.0.0-beta.9", wrangler: "4.0.0" } }),
+    );
+    expect(await main(["update"], h.ctx)).toBe(0);
+    expect(h.runs).toEqual([
+      ["bun", "add", "@tempra/instance@latest"],
+      ["bun", "add", "--exact", "cf@1.0.0-beta.10", "wrangler@4.1.0"],
+      ["bunx", "tempra", "deploy"],
+    ]);
+    expect(h.out()).toContain("from 0.2.0");
+    expect(h.out()).toContain("Commit package.json and bun.lock");
+  });
+
+  test("update with nothing new deploys nothing; a version can be named", async () => {
+    const h = harness({
+      config: { worker: "acme-docs", signin: "email" },
+      readable: { "/pkg/package.json": pkg("0.3.0") },
+      run: () => ({ code: 0, output: "" }),
+    });
+    h.readable.set(
+      join(h.dir, "package.json"),
+      JSON.stringify({ dependencies: { cf: "1.0.0-beta.9", wrangler: "4.0.0" } }),
+    );
+    expect(await main(["update", "0.3.0"], h.ctx)).toBe(0);
+    expect(h.runs).toEqual([["bun", "add", "@tempra/instance@0.3.0"]]);
+    expect(h.out()).toContain("already installed; nothing to deploy");
+  });
+});
+
+describe("mail", () => {
+  const withDomain = { worker: "acme-docs", domain: "docs.acme.dev", signin: "access" };
+
+  test("on workers.dev it is refused before anything is read, and says what to do instead", async () => {
+    const h = harness({ config: { worker: "acme-docs", signin: "access" } });
+    expect(await main(["mail", "setup"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("is on workers.dev, so it cannot send mail");
+    expect(h.out()).toContain("bun run setup --domain");
+    expect(h.out()).toContain("send them the instance's address yourself");
+    expect(h.cfCalls).toEqual([]);
+  });
+
+  test("a sending address on no zone of the account is refused, and nothing changes", async () => {
+    const h = harness({ config: withDomain });
+    expect(await main(["mail", "setup", "--from", "hi@elsewhere.org"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("elsewhere.org is not on a zone in this Cloudflare account");
+    expect(changes(h)).toEqual([]);
+    expect(h.runs).toEqual([]);
+  });
+
+  test("onboards the domain, adds its records, makes the Queue, saves mail and deploys", async () => {
+    const h = harness({ config: withDomain, existingDb: true });
+    expect(await main(["mail", "setup"], h.ctx)).toBe(0);
+    expect(h.out()).toContain("onboard mail.docs.acme.dev for Cloudflare Email Sending");
+    expect(changes(h)).toEqual([
+      "onboard sending mail.docs.acme.dev",
+      "fix dns mail.docs.acme.dev",
+      "create queue acme-docs-mail",
+      "create queue acme-docs-sweep",
+      "create queue acme-docs-agent",
+    ]);
+    expect(h.cloud.events.at(-1)).toBe("deploy with mail noreply@mail.docs.acme.dev");
+    expect(h.saved().mail).toEqual({ from: "noreply@mail.docs.acme.dev" });
+    expect(h.saved().signin).toBe("access");
+    expect(h.out()).toContain("Sign-in stays Cloudflare Access");
+    expect(h.out()).toContain("Workers Free");
+    // The zone is passed by id.
+    expect(calls(h, "email-sending subdomains create")[0]).toContain("zone-acme.dev");
+  });
+
+  test("run again with everything in place: no onboarding, no records, only the deploy", async () => {
+    const h = harness({
+      config: { ...withDomain, mail: { from: "hi@acme.dev" } },
+      sending: [{ name: "acme.dev", zone: "acme.dev", ready: true }],
+      queues: ["acme-docs-sweep", "acme-docs-agent", "acme-docs-mail"],
+    });
+    expect(await main(["mail", "setup"], h.ctx)).toBe(0);
+    expect(changes(h).filter((e) => !e.startsWith("create d1") && e !== "migrate")).toEqual([]);
+    expect(h.cloud.events.at(-1)).toBe("deploy with mail hi@acme.dev");
+  });
+
+  test("--dry-run says what it would do and changes nothing", async () => {
+    const h = harness({ config: withDomain });
+    expect(await main(["mail", "setup", "--dry-run"], h.ctx)).toBe(0);
+    expect(h.out()).toContain("Would:");
+    expect(changes(h)).toEqual([]);
+    expect(h.runs).toEqual([]);
+    expect(h.saved().mail).toBeUndefined();
+  });
+
+  test("Cloudflare refusing to onboard or to add records: where to do it by hand", async () => {
+    const onboard = harness({ config: withDomain, sendingCreateRefused: true });
+    expect(await main(["mail", "setup"], onboard.ctx)).toBe(1);
+    expect(onboard.out()).toContain("[2010] Email Sending is not available on this account");
+    expect(onboard.out()).toContain("email-service/sending");
+    expect(onboard.saved().mail).toBeUndefined();
+    expect(onboard.runs).toEqual([]);
+
+    const dns = harness({ config: withDomain, dnsFixRefused: true });
+    expect(await main(["mail", "setup"], dns.ctx)).toBe(1);
+    expect(dns.out()).toContain("multiple SPF records");
+    expect(dns.out()).toContain("another MX, SPF, DKIM or DMARC record");
+    expect(dns.saved().mail).toBeUndefined();
+  });
+
+  test("--signin email switches sign-in to mailed links with mail", async () => {
+    const h = harness({ config: withDomain });
+    expect(await main(["mail", "setup", "--signin", "email"], h.ctx)).toBe(0);
+    expect(h.saved().signin).toBe("email");
+    expect(h.out()).toContain("People sign in with a link mailed to them");
+    expect(await main(["mail", "setup", "--signin", "pigeon"], h.ctx)).toBe(1);
+  });
+
+  test("mail off removes it and deploys, but not while sign-in needs it", async () => {
+    const h = harness({ config: { ...withDomain, mail: { from: "hi@acme.dev" } } });
+    expect(await main(["mail", "off"], h.ctx)).toBe(0);
+    expect(h.saved().mail).toBeUndefined();
+    expect(h.cloud.events.at(-1)).toBe("deploy");
+    const email = harness({
+      config: { ...withDomain, signin: "email", mail: { from: "hi@acme.dev" } },
+    });
+    expect(await main(["mail", "off"], email.ctx)).toBe(1);
+    expect(email.out()).toContain("nobody could sign in");
+    expect(email.saved().mail).toEqual({ from: "hi@acme.dev" });
+  });
+});
+
+describe("status", () => {
+  test("not deployed: says so and how, and changes nothing", async () => {
+    const h = harness();
+    expect(await main(["status"], h.ctx)).toBe(0);
+    expect(h.out()).toContain("acme-docs: not deployed (`bun run setup`)");
+    expect(h.out()).toMatch(/^D1 +acme-docs-accounts: missing$/m);
+    expect(changes(h)).toEqual([]);
+  });
+
+  test("after setup: URL, versions, owner, resources, Access, mail and @tempra", async () => {
+    const h = harness({
+      readable: {
+        "/pkg/package.json": JSON.stringify({ name: "@tempra/instance", version: "0.3.0" }),
+      },
+      kv: [{ id: "kv1", title: "acme-docs-oauth-kv" }],
+      apps: [],
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    h.logs.length = 0;
+    expect(await main(["status"], h.ctx)).toBe(0);
+    const out = h.out();
+    expect(out).toContain("https://docs.acme.dev");
+    expect(out).toContain("running @tempra/instance 0.3.0");
+    expect(out).toContain("Installed  @tempra/instance 0.3.0");
+    expect(out).toContain("owner@example.com (@owner)");
+    expect(out).toContain("acme-docs-sweep, acme-docs-agent");
+    expect(out).toContain("acme-docs-oauth-kv");
+    expect(out).toContain(
+      "Cloudflare Access (acme.cloudflareaccess.com), docs.acme.dev/sign-in/access",
+    );
+    expect(out).toContain("Mail       off: `bun run mail setup` turns it on");
+    expect(out).toContain("@tempra    off");
+  });
+});
+
+describe("logs", () => {
+  test("live logs through wrangler tail, flags passed on", async () => {
+    const h = harness();
+    expect(await main(["logs", "--status", "error"], h.ctx)).toBe(0);
+    expect(h.runs).toEqual([
+      ["bunx", "wrangler", "tail", "acme-docs", "--format", "pretty", "--status", "error"],
+    ]);
+    expect(h.out()).toContain("bunx wrangler login");
+  });
+});
+
+describe("destroy", () => {
+  /** An instance set up, beside things that are not its own. */
+  async function setUp(answers: (string | null)[] | null) {
+    const h = harness({
+      answers,
+      kv: [
+        { id: "kv1", title: "acme-docs-oauth-kv" },
+        { id: "kv2", title: "other-oauth-kv" },
+      ],
+      queues: ["other-sweep"],
+      bucketsExisting: ["other-blobs"],
+      workers: [
+        { name: "other", subdomain: { enabled: true, url: "https://other.acme.workers.dev" } },
+      ],
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    h.logs.length = 0;
+    h.cloud.events.length = 0;
+    return h;
+  }
+
+  test("lists exactly what it deletes, and deletes only when the Worker's name is typed", async () => {
+    const h = await setUp(["acme-docs"]);
+    expect(await main(["destroy"], h.ctx)).toBe(0);
+    const out = h.out();
+    for (const what of [
+      "the Worker acme-docs",
+      "the Access application for docs.acme.dev/sign-in/access",
+      'the Access policy "acme-docs: sign-in"',
+      "the Queue acme-docs-sweep",
+      "the Queue acme-docs-agent",
+      "the KV namespace acme-docs-oauth-kv",
+      "the D1 database acme-docs-accounts",
+      "the R2 bucket acme-docs-blobs",
+    ]) {
+      expect(out).toContain(what);
+    }
+    expect(out).toContain("It keeps: the Zero Trust organization");
+    expect(h.asked.at(-1)?.q).toContain("Type the Worker's name, acme-docs");
+    // The Worker first; nothing that is not the instance's.
+    expect(h.cloud.events[0]).toBe("delete worker acme-docs");
+    expect(h.cloud.events).toContain("empty bucket acme-docs-blobs");
+    expect(h.cloud.events).toContain("delete bucket acme-docs-blobs");
+    expect(h.cloud.events.join(" ")).not.toMatch(/other|kv2/);
+    expect(h.cloud.state.workers.map((w) => w.name)).toEqual(["other"]);
+    expect(h.cloud.state.queues).toEqual(["other-sweep"]);
+    expect(h.cloud.state.buckets).toEqual(["other-blobs"]);
+    expect(h.cloud.state.kv.map((k) => k.id)).toEqual(["kv2"]);
+    // Again: nothing is left.
+    h.logs.length = 0;
+    expect(await main(["destroy"], h.ctx)).toBe(0);
+    expect(h.out()).toContain("Nothing of acme-docs is left in this account.");
+  });
+
+  test("a wrong name, no terminal, CI and --dry-run delete nothing", async () => {
+    const wrong = await setUp(["acme"]);
+    expect(await main(["destroy"], wrong.ctx)).toBe(1);
+    expect(wrong.out()).toContain('Nothing was deleted: "acme" is not acme-docs.');
+    expect(wrong.cloud.events).toEqual([]);
+
+    const noTerminal = await setUp(null);
+    expect(await main(["destroy"], noTerminal.ctx)).toBe(1);
+    expect(noTerminal.out()).toContain("needs a terminal");
+    expect(noTerminal.cloud.events).toEqual([]);
+
+    const dry = await setUp(["acme-docs"]);
+    expect(await main(["destroy", "--dry-run"], dry.ctx)).toBe(0);
+    expect(dry.out()).toContain("This deletes, for good:");
+    expect(dry.asked).toEqual([]);
+    expect(dry.cloud.events).toEqual([]);
+
+    const ci = await setUp(["acme-docs"]);
+    ci.ctx.env.CI = "true";
+    expect(await main(["destroy"], ci.ctx)).toBe(1);
+    expect(ci.out()).toContain("Not in CI");
+    expect(ci.cfCalls.filter((c) => c.includes("delete"))).toEqual([]);
   });
 });
 
@@ -1125,6 +1689,13 @@ describe("helpers", () => {
       expect(code).toMatch(/^[0-9a-hjkmnp-tv-z]{4}(-[0-9a-hjkmnp-tv-z]{4}){3}$/);
     }
     expect(newSetupCode(() => new Uint8Array(16))).toBe("0000-0000-0000-0000");
+  });
+
+  test("the account's subdomain is read from a Worker's workers.dev URL", () => {
+    expect(subdomainFromUrl("https://blog.acme-co.workers.dev")).toBe("acme-co");
+    expect(subdomainFromUrl("https://blog.acme-co.workers.dev/")).toBe("acme-co");
+    expect(subdomainFromUrl("https://docs.acme.dev")).toBeNull();
+    expect(subdomainFromUrl(undefined)).toBeNull();
   });
 
   test("the instance URL is its domain's, else the workers.dev one cf printed", () => {

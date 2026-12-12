@@ -25,11 +25,14 @@ import {
   permissionError,
   SIGN_IN_PATH,
   teamName,
+  ZeroTrustByHand,
+  zeroTrustByHand,
   zeroTrustTeam,
 } from "../../worker/scripts/access-app.ts";
 import { PROPAGATION_DELAYS_MS, workerNotYetVisible } from "../../worker/scripts/cf-retry.ts";
 import {
   buckets,
+  cfReason,
   d1Id,
   ensureQueuesNamed,
   findOrCreateBucket,
@@ -44,6 +47,8 @@ import {
   type Sql,
 } from "../../worker/src/claim-owner.ts";
 import { LOCAL_D1_ID } from "../config.ts";
+import { mail } from "./mail.ts";
+import { destroy, logs, status, update } from "./manage.ts";
 import {
   askSettings,
   domainProblem,
@@ -62,17 +67,23 @@ export interface Ctx {
   log(line: string): void;
   /** cf for a JSON answer (scripts/cf-run.ts: retried, its output kept from the log). */
   cf: Run;
-  /** A command with this terminal (cf deploy, cf dev); its output is also returned. */
-  run(cmd: string[]): Promise<{ code: number; output: string }>;
+  /**
+   * A command with this terminal (cf deploy, cf dev); its output is also returned. `quiet` keeps
+   * the output from the terminal (setup shows a line of its own instead, and cf's output only when
+   * the command fails).
+   */
+  run(cmd: string[], opts?: { quiet?: boolean }): Promise<{ code: number; output: string }>;
   /** A command run quietly, `input` on its stdin (gh, git): never echoes what it is given. */
   exec(cmd: string[], opts?: { input?: string }): Promise<{ code: number; output: string }>;
   /** Asks one question; `secret` hides the answer. Null when there is no terminal. */
   ask(question: string, opts?: { secret?: boolean }): string | null;
   /**
-   * The account's workers.dev subdomain where it can be read: a string, null when the account has
-   * none, undefined when it cannot be told (cf has no command for it; an API token can read it).
+   * Cloudflare's API for the account with CLOUDFLARE_API_TOKEN, for the calls cf has no command
+   * for (the account's workers.dev subdomain); null without a token (a `cf auth login` session).
    */
-  subdomain(): Promise<string | null | undefined>;
+  tokenApi(): Promise<Api | null>;
+  /** Reads a file; null when there is none. */
+  readFile(path: string): string | null;
   /** Opens a URL in the browser, where there is one; does nothing otherwise. */
   open(url: string): Promise<void>;
   /** Writes `.dev.vars` (tests keep it in memory). */
@@ -82,19 +93,36 @@ export interface Ctx {
 
 export const USAGE = `Usage: tempra <command>
 
+Start
   setup                 Check your Cloudflare account, create what the instance needs, make you its
                         owner, set up sign-in and deploy. Asks for at most a Worker name, a domain
                         and your email; --worker, --domain ("" for workers.dev) and --email answer
-                        them (TEMPRA_OWNER_EMAIL too)
+                        them (TEMPRA_OWNER_EMAIL too). --subdomain <name> registers the account's
+                        workers.dev subdomain when it has none (with CLOUDFLARE_API_TOKEN)
+  mail setup            Send mail: onboard the instance's domain for Cloudflare Email Sending, add
+                        its DNS records, then deploy (--from <address>; --signin email to sign in
+                        by emailed link instead of Cloudflare Access; --dry-run only says what)
+  mail off              Stop sending mail and deploy
+
+Every day
+  status                What exists, the URL, the version deployed and installed, the owner, and
+                        whether Access and mail are on. Reads only
   deploy [cf flags]     Apply the database migrations, then deploy (--dry-run builds and checks only)
+  update [version]      Move to the latest @tempra/instance (or that version) and deploy
+  logs                  The Worker's live logs (wrangler tail)
   dev                   Run the instance locally on http://localhost:8787
-  ci                    Make a Cloudflare API token for deploy-on-push and store it as the GitHub
-                        repository's CLOUDFLARE_API_TOKEN secret
   secrets [list]        List the Worker's secrets
   secrets set <NAME>    Set a secret (ANTHROPIC_API_KEY for @tempra); the value from $NAME or a prompt
   secrets setup-code    Set a new setup code and print it (only while the instance has no owner)
   access setup          Make or correct the Cloudflare Access application for sign-in (setup does
-                        this too); --dry-run only says what it would change`;
+                        this too); --dry-run only says what it would change
+  ci                    Make a Cloudflare API token for deploy-on-push and store it as the GitHub
+                        repository's CLOUDFLARE_API_TOKEN secret
+
+The end
+  destroy               Delete the instance from Cloudflare: its Worker, database, bucket, queues,
+                        KV namespace and Access application. Lists them first and asks you to type
+                        the Worker's name; --dry-run only lists. Never in CI`;
 
 /** An error the CLI reports as one line and exit code 1. */
 export class CliError extends Error {}
@@ -120,6 +148,18 @@ export async function main(argv: string[], ctx: Ctx): Promise<number> {
       case "access":
         await access(ctx, rest);
         return 0;
+      case "mail":
+        return await mail(ctx, rest);
+      case "status":
+        await status(ctx, rest);
+        return 0;
+      case "logs":
+        return await logs(ctx, rest);
+      case "update":
+        return await update(ctx, rest);
+      case "destroy":
+        await destroy(ctx, rest);
+        return 0;
       case undefined:
       case "help":
       case "--help":
@@ -141,7 +181,7 @@ export async function main(argv: string[], ctx: Ctx): Promise<number> {
 
 // ------------------------------------------------------------------ settings and flags
 
-function settings(ctx: Ctx): TempraFile {
+export function settings(ctx: Ctx): TempraFile {
   try {
     return loadTempraConfig(ctx.dir, { env: ctx.env });
   } catch (e) {
@@ -149,7 +189,7 @@ function settings(ctx: Ctx): TempraFile {
   }
 }
 
-function deployment(ctx: Ctx): Deployment {
+export function deployment(ctx: Ctx): Deployment {
   try {
     return resolveDeployment(settings(ctx));
   } catch (e) {
@@ -216,7 +256,7 @@ function randomBytes(n: number): Uint8Array {
 }
 
 /** The Worker's secrets' names, or null when the Worker does not exist yet. */
-async function secretNames(ctx: Ctx, worker: string): Promise<string[] | null> {
+export async function secretNames(ctx: Ctx, worker: string): Promise<string[] | null> {
   try {
     const out = JSON.parse(await ctx.cf(["workers", "secrets", "list", "--worker", worker])) as
       | { name: string }[]
@@ -314,14 +354,28 @@ export function instanceUrl(d: Deployment, deployOutput: string): string | null 
   return found ? found[0] : null;
 }
 
+/** What `cf d1 migrations apply` printed, in one line. */
+export function migrationsSummary(out: string): string {
+  try {
+    const list = JSON.parse(out) as unknown;
+    if (Array.isArray(list)) {
+      return list.length === 0
+        ? "up to date"
+        : `applied ${list.length} migration${list.length === 1 ? "" : "s"}`;
+    }
+  } catch {
+    // Not JSON: cf's own words, its last line.
+  }
+  return out.trim().split("\n").at(-1)?.trim() || "up to date";
+}
+
 /** The D1 database (found or made), with the package's migrations applied; resolves to its id. */
 async function migrate(ctx: Ctx, d: Deployment): Promise<string> {
   const id = await findOrCreateD1(d.d1.name, ctx.cf);
-  ctx.log(`D1 migrations for ${d.d1.name}:`);
   const out = await ctx.cf(["d1", "migrations", "apply", id, "--dir", migrationsDir(ctx)], {
     timeoutMs: 300_000,
   });
-  ctx.log(out.trim() || "(up to date)");
+  ctx.log(`D1 ${d.d1.name}: ${migrationsSummary(out)}`);
   return id;
 }
 
@@ -329,24 +383,79 @@ function migrationsDir(ctx: Ctx): string {
   return join(ctx.pkgDir, "migrations");
 }
 
-const queueNames = (d: Deployment) => [d.queue, d.agentQueue, ...(d.mailFrom ? [d.mailQueue] : [])];
+/** The Queues the Worker binds: the sweep's and @tempra's, and mail's when it sends mail. */
+export const queueNames = (d: Deployment) => [
+  d.queue,
+  d.agentQueue,
+  ...(d.mailFrom ? [d.mailQueue] : []),
+];
+
+/** A package's package.json, or null. */
+export function packageJson(
+  ctx: Ctx,
+  dir: string,
+): {
+  name?: string;
+  version?: string;
+  peerDependencies?: Record<string, string>;
+  dependencies?: Record<string, string>;
+} | null {
+  const text = ctx.readFile(join(dir, "package.json"));
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** The installed @tempra/instance's version, or null (run from the repository, or unreadable). */
+export function installedVersion(ctx: Ctx): string | null {
+  const pkg = packageJson(ctx, ctx.pkgDir);
+  return pkg?.name === "@tempra/instance" && pkg.version ? pkg.version : null;
+}
+
+/** cf deploy's tag for a version: what `tempra status` reads back as the version deployed. */
+export const versionTag = (version: string) => `v${version}`;
 
 /**
- * Runs cf deploy with these extra arguments. The first deploy of a new Worker can upload it and
- * then fail to attach its domain because the Worker is not visible yet (10007); deploying again is
- * safe, so that is retried for about a minute.
+ * Runs cf deploy with these extra arguments, tagged with the installed version unless a tag is
+ * given. The first deploy of a new Worker can upload it and then fail to attach its domain
+ * because the Worker is not visible yet (10007); deploying again is safe, so that is retried for
+ * about a minute. `quiet` keeps cf's output off the terminal unless the deploy fails.
  */
-async function cfDeploy(ctx: Ctx, args: string[]): Promise<{ code: number; output: string }> {
+async function cfDeploy(
+  ctx: Ctx,
+  args: string[],
+  { quiet = false }: { quiet?: boolean } = {},
+): Promise<{ code: number; output: string }> {
+  const version = installedVersion(ctx);
+  const tag = version && !args.some((a) => a === "--tag" || a.startsWith("--tag="));
+  const cmd = ["bunx", "cf", "deploy", ...args, ...(tag ? ["--tag", versionTag(version)] : [])];
   for (let attempt = 0; ; attempt++) {
-    const result = await ctx.run(["bunx", "cf", "deploy", ...args]);
+    const result = await ctx.run(cmd, { quiet });
     const wait = PROPAGATION_DELAYS_MS[attempt];
     if (result.code === 0 || wait === undefined || !workerNotYetVisible(result.output)) {
+      if (result.code !== 0 && quiet) {
+        ctx.log(result.output.trim().split("\n").slice(-40).join("\n"));
+      }
+      if (result.code !== 0 && noSubdomain(result.output)) ctx.log(`\n${NO_SUBDOMAIN}`);
       return result;
     }
     ctx.log(`The new Worker is not visible yet; deploying again in ${wait / 1000} s`);
     await Bun.sleep(wait);
   }
 }
+
+/** Whether cf deploy failed for want of a workers.dev subdomain on the account. */
+export const noSubdomain = (output: string) =>
+  /register (a )?workers\.dev subdomain|no workers\.dev subdomain|workers\.dev subdomain (is )?(not|required)/i.test(
+    output,
+  );
+
+const SUBDOMAIN_PAGE = "https://dash.cloudflare.com/?to=/:account/workers-and-pages";
+
+const NO_SUBDOMAIN = `This account has no workers.dev subdomain yet. Choose one in the dashboard (${SUBDOMAIN_PAGE}: Workers & Pages, then the subdomain on the right, Change), or run setup with CLOUDFLARE_API_TOKEN set and \`--subdomain <name>\`, or give the instance a domain: \`bun run setup --domain docs.example.com\`.`;
 
 /**
  * The database's migrations and the Queues, then cf deploy. Never prints the setup code and never
@@ -368,16 +477,85 @@ export async function deploy(ctx: Ctx, args: string[]): Promise<number> {
   return 0;
 }
 
+// ------------------------------------------------------------------ the workers.dev subdomain
+
+/** The account's subdomain from a Worker's workers.dev URL (`https://<worker>.<sub>.workers.dev`). */
+export function subdomainFromUrl(url: string | undefined): string | null {
+  const m = url?.match(/^https:\/\/[a-z0-9-]+\.([a-z0-9-]+)\.workers\.dev\/?$/i);
+  return m?.[1]?.toLowerCase() ?? null;
+}
+
+/**
+ * The account's workers.dev subdomain: a string, null when the account has none, undefined when
+ * it cannot be told. cf has no command for it; an API token reads it (GET /workers/subdomain),
+ * and with only a login, `cf workers list` gives every Worker's workers.dev URL, which holds it.
+ * An account with no Worker yet cannot be told that way.
+ */
+export async function workersSubdomain(ctx: Ctx): Promise<string | null | undefined> {
+  const api = await ctx.tokenApi();
+  if (api) {
+    try {
+      const r = (await api("GET", "/workers/subdomain")) as { subdomain?: string } | null;
+      return r?.subdomain || null;
+    } catch (e) {
+      if (/\b10007\b|\b404\b|not found|does not exist/i.test(String((e as Error)?.message ?? e)))
+        return null;
+      // Unknown: the Workers' URLs may still tell.
+    }
+  }
+  try {
+    const out = JSON.parse(await ctx.cf(["workers", "list"])) as
+      | { subdomain?: { url?: string } }[]
+      | { result?: { subdomain?: { url?: string } }[] };
+    const list = Array.isArray(out) ? out : (out.result ?? []);
+    for (const w of list) {
+      const sub = subdomainFromUrl(w.subdomain?.url);
+      if (sub) return sub;
+    }
+  } catch {
+    // Not readable: unknown.
+  }
+  return undefined;
+}
+
+// ------------------------------------------------------------------ zones
+
+/** The account's zone that `host` is on (most specific first), or null; its status too. */
+export async function findZone(
+  ctx: Ctx,
+  host: string,
+  accountId?: string,
+): Promise<{ id: string; name: string; status?: string } | null> {
+  for (const name of zoneCandidates(host)) {
+    try {
+      const zones = JSON.parse(
+        await ctx.cf([
+          "zones",
+          "list",
+          "--name",
+          name,
+          ...(accountId ? ["--account-id", accountId] : []),
+        ]),
+      ) as { id: string; name: string; status?: string }[];
+      const zone = (Array.isArray(zones) ? zones : []).find((z) => z.name === name);
+      if (zone) return zone;
+    } catch {
+      // Not readable as a zone of this name: try the next.
+    }
+  }
+  return null;
+}
+
 // ------------------------------------------------------------------ setup: check first
 
 /** What `cf auth whoami` says. */
-interface Whoami {
+export interface Whoami {
   authenticated?: boolean;
   email?: string;
   accounts?: { id: string; name?: string }[];
 }
 
-async function whoami(ctx: Ctx): Promise<Whoami> {
+export async function whoami(ctx: Ctx): Promise<Whoami> {
   try {
     return JSON.parse(await ctx.cf(["auth", "whoami"])) as Whoami;
   } catch {
@@ -400,6 +578,8 @@ export interface Checked {
   host: string | null;
   /** The Zero Trust team domain, or null when setup will create the organization. */
   team: string | null;
+  /** A workers.dev subdomain setup will register for the account (`--subdomain`), or null. */
+  newSubdomain: string | null;
 }
 
 /** The zones a domain could be on, most specific first: docs.acme.dev, acme.dev. */
@@ -415,7 +595,11 @@ export function zoneCandidates(domain: string): string[] {
  * account; the domain's zone (with a domain); R2; the Zero Trust organization (with Access
  * sign-in); the workers.dev subdomain (without a domain, when it can be read). Reads only.
  */
-export async function check(ctx: Ctx, d: Deployment): Promise<Checked> {
+export async function check(
+  ctx: Ctx,
+  d: Deployment,
+  opts: { subdomain?: string } = {},
+): Promise<Checked> {
   const gaps: string[] = [];
   const plan: string[] = [];
   const result: Checked = {
@@ -425,6 +609,7 @@ export async function check(ctx: Ctx, d: Deployment): Promise<Checked> {
     owned: null,
     host: d.host ?? null,
     team: null,
+    newSubdomain: null,
   };
 
   const who = await whoami(ctx);
@@ -463,24 +648,7 @@ export async function check(ctx: Ctx, d: Deployment): Promise<Checked> {
 
   // The domain's zone.
   if (d.host) {
-    let zone: { name: string; status?: string } | undefined;
-    for (const name of zoneCandidates(d.host)) {
-      try {
-        const zones = JSON.parse(
-          await ctx.cf([
-            "zones",
-            "list",
-            "--name",
-            name,
-            ...(account ? ["--account-id", account.id] : []),
-          ]),
-        ) as { name: string; status?: string }[];
-        zone = (Array.isArray(zones) ? zones : []).find((z) => z.name === name);
-      } catch {
-        zone = undefined;
-      }
-      if (zone) break;
-    }
+    const zone = await findZone(ctx, d.host, account?.id);
     if (!zone) {
       gaps.push(
         `${d.host} is not on a zone in this account. Add its domain at https://dash.cloudflare.com/?to=/:account/add-site, or set it up on workers.dev instead: \`bun run setup --domain ""\`.`,
@@ -511,18 +679,21 @@ export async function check(ctx: Ctx, d: Deployment): Promise<Checked> {
       result.team = await zeroTrustTeam(cfApi(ctx.cf));
     } catch (e) {
       gaps.push(
-        `Cloudflare refused to show the Zero Trust organization (${String((e as Error)?.message ?? e).split("\n")[0]}). Sign in again with \`bunx cf auth login --force\`, or give CLOUDFLARE_API_TOKEN ${PERMISSIONS}.`,
+        permissionError(e)
+          ? `Cloudflare refused to show the Zero Trust organization (${cfReason(e)}). Sign in again with \`bunx cf auth login --force\`, or give CLOUDFLARE_API_TOKEN ${PERMISSIONS}.`
+          : `The Zero Trust organization could not be read (${cfReason(e)}). If the account has none yet, ${zeroTrustByHand(teamName(d.name)).replace(/^Make/, "make")}`,
       );
     }
   }
 
   // The workers.dev subdomain, when no domain is set.
   if (!d.host) {
-    const sub = await ctx.subdomain();
-    if (sub === null) {
-      gaps.push(
-        "This account has no workers.dev subdomain yet. Choose one in the dashboard (Workers & Pages: https://dash.cloudflare.com/?to=/:account/workers-and-pages), or give the instance a domain: `bun run setup --domain docs.example.com`.",
-      );
+    const sub = await workersSubdomain(ctx);
+    if (sub === null && opts.subdomain && (await ctx.tokenApi())) {
+      result.newSubdomain = opts.subdomain;
+      result.host = `${d.name}.${opts.subdomain}.workers.dev`;
+    } else if (sub === null) {
+      gaps.push(NO_SUBDOMAIN);
     } else if (sub) {
       result.host = `${d.name}.${sub}.workers.dev`;
     }
@@ -532,6 +703,11 @@ export async function check(ctx: Ctx, d: Deployment): Promise<Checked> {
   // What exists, for the plan.
   const dbId = await d1Id(d.d1.name, ctx.cf).catch(() => null);
   result.owned = dbId ? await claimed(ctx, d) : false;
+  if (result.newSubdomain) {
+    plan.push(
+      `register ${result.newSubdomain}.workers.dev as the account's workers.dev subdomain (every Worker on workers.dev in the account lives under it)`,
+    );
+  }
   plan.push(dbId ? `apply new migrations to D1 ${d.d1.name}` : `create D1 ${d.d1.name}`);
   if (!bucketExists) plan.push(`create R2 bucket ${d.r2}`);
   let queues: string[] = [];
@@ -587,7 +763,7 @@ function ownerEmail(ctx: Ctx, given: string | undefined, loginEmail: string | nu
 // ------------------------------------------------------------------ setup: Access
 
 /** Where an instance's Access application already is, from the audience tag in its settings. */
-async function knownHost(api: Api, d: Deployment): Promise<string | null> {
+export async function knownHost(api: Api, d: Deployment): Promise<string | null> {
   if (!d.access?.aud) return null;
   try {
     const apps = (await api("GET", "/access/apps")) as { aud?: string; domain?: string }[];
@@ -649,12 +825,18 @@ function saveAccess(ctx: Ctx, d: Deployment, team: string, aud: string): void {
  * and no email given, it falls back to the setup code and /claim.
  */
 export async function setup(ctx: Ctx, argv: string[]): Promise<void> {
-  const { flags, rest } = takeFlags(argv, ["worker", "domain", "email"]);
+  const { flags, rest } = takeFlags(argv, ["worker", "domain", "email", "subdomain"]);
+  const subdomain = flags.subdomain?.trim().toLowerCase();
+  if (subdomain !== undefined && workerNameProblem(subdomain)) {
+    throw new CliError(
+      `--subdomain ${subdomain}: a workers.dev subdomain is lowercase letters, digits and dashes.`,
+    );
+  }
   writeSettingsFromFlags(ctx, flags);
   const d = deployment(ctx);
 
   ctx.log(`Checking your Cloudflare account for ${d.name}`);
-  const checked = await check(ctx, d);
+  const checked = await check(ctx, d, { ...(subdomain && { subdomain }) });
   if (checked.gaps.length) {
     throw new CliError(
       `Nothing was changed. Fix ${checked.gaps.length === 1 ? "this" : "these"} first:\n\n${checked.gaps.map((g) => `  - ${g}`).join("\n")}`,
@@ -669,6 +851,19 @@ export async function setup(ctx: Ctx, argv: string[]): Promise<void> {
   }
   if (email) checked.plan.splice(checked.plan.length - 1, 0, `make ${email} the owner`);
   ctx.log(`\nAbout to:\n${checked.plan.map((p) => `  - ${p}`).join("\n")}\n`);
+
+  // The account's workers.dev subdomain, when it has none and one was named.
+  if (checked.newSubdomain) {
+    const api = await ctx.tokenApi();
+    try {
+      await api?.("PUT", "/workers/subdomain", { subdomain: checked.newSubdomain });
+    } catch (e) {
+      throw new CliError(
+        `Cloudflare did not register ${checked.newSubdomain}.workers.dev (${firstLine(e)}). Pick another name, or choose one in the dashboard: ${SUBDOMAIN_PAGE}.`,
+      );
+    }
+    ctx.log(`Registered ${checked.newSubdomain}.workers.dev for the account.`);
+  }
 
   // The resources, the migrations and the owner, before any Worker answers.
   const dbId = await migrate(ctx, d);
@@ -692,6 +887,7 @@ export async function setup(ctx: Ctx, argv: string[]): Promise<void> {
         accessReady = true;
       } catch (e) {
         if (permissionError(e)) throw new CliError(accessRefused(e));
+        if (e instanceof ZeroTrustByHand) throw new CliError(e.message);
         ctx.log(
           `The Access application could not be made before the Worker exists (${firstLine(e)}); deploying first.`,
         );
@@ -700,9 +896,10 @@ export async function setup(ctx: Ctx, argv: string[]): Promise<void> {
   }
 
   const before = owned ? null : await secretNames(ctx, d.name);
-  let deployed = await cfDeploy(ctx, rest);
+  ctx.log(`Deploying ${d.name} (cf's output is shown only if it fails)`);
+  let deployed = await cfDeploy(ctx, rest, { quiet: true });
   if (deployed.code !== 0) throw new CliError(`cf deploy failed (exit ${deployed.code}).`);
-  let url = instanceUrl(d, deployed.output);
+  let url = instanceUrl(d, deployed.output) ?? (checked.host ? `https://${checked.host}` : null);
 
   if (!accessReady) {
     // A workers.dev host is known once the Worker is deployed: make the application, deploy again.
@@ -715,17 +912,22 @@ export async function setup(ctx: Ctx, argv: string[]): Promise<void> {
     try {
       await accessFor(ctx, d, host);
     } catch (e) {
+      if (e instanceof ZeroTrustByHand) throw new CliError(e.message);
       throw new CliError(permissionError(e) ? accessRefused(e) : `Access: ${firstLine(e)}`);
     }
     ctx.log("Deploying again with the Access application");
-    deployed = await cfDeploy(ctx, rest);
+    deployed = await cfDeploy(ctx, rest, { quiet: true });
     if (deployed.code !== 0) throw new CliError(`cf deploy failed (exit ${deployed.code}).`);
     url = instanceUrl(d, deployed.output) ?? url;
   }
 
   if (owned) {
+    const at = url ?? `https://${d.name}.<your workers.dev subdomain>`;
     ctx.log(
-      `\nOpen ${url ?? `https://${d.name}.<your workers.dev subdomain>`} and sign in${email ? ` as ${email}` : ""}.`,
+      `\n${d.name} is ready. Invite people from Instance, in your account's menu; \`bun run status\` shows what was made.`,
+    );
+    ctx.log(
+      `\nOpen ${at} and sign in${email ? ` as ${email}` : ""}${d.signin === "access" ? " (Cloudflare mails you a one-time PIN)" : ""}.`,
     );
     return;
   }
@@ -778,7 +980,7 @@ function writeSettingsFromFlags(ctx: Ctx, flags: Record<string, string>): void {
   }
 }
 
-const firstLine = (e: unknown) => String((e as Error)?.message ?? e).split("\n")[0];
+export const firstLine = (e: unknown) => String((e as Error)?.message ?? e).split("\n")[0];
 
 function accessRefused(e: unknown): string {
   return `Cloudflare refused the Access setup (${firstLine(e)}). Sign in again with \`bunx cf auth login --force\` (its default scopes include Access), or give CLOUDFLARE_API_TOKEN ${PERMISSIONS}.`;
@@ -968,7 +1170,7 @@ export async function access(ctx: Ctx, args: string[]): Promise<void> {
   const api = cfApi(ctx.cf);
   let host = flags.host || d.host || (await knownHost(api, d));
   if (!host) {
-    const sub = await ctx.subdomain();
+    const sub = await workersSubdomain(ctx);
     if (sub) host = `${d.name}.${sub}.workers.dev`;
   }
   if (!host) {
@@ -980,6 +1182,7 @@ export async function access(ctx: Ctx, args: string[]): Promise<void> {
     await accessFor(ctx, d, host, dryRun);
   } catch (e) {
     if (permissionError(e)) throw new CliError(accessRefused(e));
+    if (e instanceof ZeroTrustByHand) throw new CliError(e.message);
     throw new CliError(firstLine(e));
   }
   if (!dryRun) ctx.log("Deploy so the Worker checks this application's tokens: bun run deploy");
