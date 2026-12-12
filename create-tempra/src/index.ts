@@ -65,7 +65,8 @@ if ((await $`git --version`.nothrow().quiet()).exitCode === 0) {
 }
 
 const next = `Next, in ${folder}: \`bun run setup${email ? ` --email ${email}` : ""}\` checks your Cloudflare account, creates what the instance needs, makes you its owner and deploys.`;
-if (noSetup || !tty) {
+// Without a terminal, setup runs only when the owner's email was given: nothing is left to ask.
+if (noSetup || (!tty && !email)) {
   console.log(`\n${next}\n`);
   process.exit(0);
 }
@@ -77,7 +78,7 @@ try {
 } catch {
   // Unparseable output means cf could not report a session.
 }
-if (!signedIn) {
+if (!signedIn && tty) {
   console.log("\nSign in to Cloudflare (a browser window opens):");
   await interactive(["bunx", "cf", "auth", "login"]);
 }
