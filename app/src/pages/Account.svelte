@@ -11,6 +11,7 @@
   import { useTheme } from "../theme.svelte.ts";
   import { day, localTime } from "../ui";
   import { useScrollToHash, useTitle } from "../ui.svelte.ts";
+  import AccountLimits from "./AccountLimits.svelte";
   import { type AccountData, DONE } from "./account";
   import EmailSwitch from "./EmailSwitch.svelte";
 
@@ -141,10 +142,7 @@
         <Button type="submit" disabled={action.busy}>Change</Button>
       </form>
       <h2 id="usage">Limits</h2>
-      <p>
-        Libraries: {a.usage.libraries} of {a.limits.libraries}. Active tokens:
-        {a.usage.tokens} of {a.limits.tokens}.
-      </p>
+      <AccountLimits />
       <h2>Appearance</h2>
       <p class="field-row">
         <span>Theme</span><ThemeChoice value={theme.current} onChange={theme.choose} />

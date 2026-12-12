@@ -2,12 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import AccountMenu from "./src/AccountMenu.svelte";
 import AccountSettingsSidebar from "./src/AccountSettingsSidebar.svelte";
 import { cache } from "./src/api";
+import AccountLimits from "./src/pages/AccountLimits.svelte";
 import { chosenLibrary } from "./src/pages/account";
 import ConnectSteps from "./src/pages/ConnectSteps.svelte";
 import Instance from "./src/pages/Instance.svelte";
 import Invitations from "./src/pages/Invitations.svelte";
-import { invitedWords, mailOn } from "./src/pages/instance";
+import { invitedWords, limitValue, mailOn } from "./src/pages/instance";
 import { slugFrom } from "./src/pages/libraries";
+import { limitLines } from "./src/pages/limits";
 import Members from "./src/pages/Members.svelte";
 import { exportLabel, restoreTime, versionAt } from "./src/pages/manage";
 import Welcome from "./src/pages/Welcome.svelte";
@@ -192,12 +194,46 @@ describe("drawn", () => {
   });
 });
 
+describe("the account's Limits section", () => {
+  test("usage against the instance's limits, or the usage alone with no limit", async () => {
+    cache.drop("account-limits");
+    restore = serve({
+      "/api/v1/account/limits": {
+        owner: false,
+        usage: { libraries: 3, tokens: 2 },
+        limits: { libraries: 10, tokens: null, storage_mb: 100 },
+      },
+    });
+    const { host } = draw(AccountLimits, {});
+    await settle(10);
+    expect(text(host)).toBe(
+      "Libraries: 3 of 10. Active tokens: 2, no limit. Storage: up to 100 MB per library. These are this instance's limits, the same for everyone: its owner sets them.",
+    );
+    expect(text(host)).not.toMatch(/plan|quota|upgrade|contact/i);
+    expect(
+      limitLines({
+        owner: true,
+        usage: { libraries: 0, tokens: 0 },
+        limits: { libraries: null, tokens: 50, storage_mb: null },
+      }),
+    ).toEqual([
+      "Libraries: 0, no limit.",
+      "Active tokens: 0 of 50.",
+      "Storage: no limit per library.",
+    ]);
+  });
+});
+
 describe("the instance's settings (TEMPRA-323)", () => {
   const INSTANCE = {
     "/api/v1/instance": {
       signin: "email",
       agent: { on: true, daily_usd: 5 },
-      activity: true,
+      limits: {
+        libraries: { value: 10, default: 10, set: false },
+        tokens: { value: null, default: 50, set: true },
+        storage_mb: { value: 500, default: 100, set: true },
+      },
     },
     "/api/v1/instance/people": {
       people: [
@@ -242,6 +278,7 @@ describe("the instance's settings (TEMPRA-323)", () => {
     expect([...host.querySelectorAll("h2")].map((h) => h.textContent)).toEqual([
       "People",
       "Instance",
+      "Limits",
       "Activity",
     ]);
     const names = [...host.querySelectorAll("table.people td.name")].map(text);
@@ -308,22 +345,87 @@ describe("the instance's settings (TEMPRA-323)", () => {
     expect(mailOn(null)).toBe(false);
   });
 
-  test("no parts route (404), no Activity: both left out", async () => {
+  test("no parts route (404): left out; Activity is there without Analytics Engine", async () => {
     cache.drop("instance");
     restore = serve({
       ...INSTANCE,
-      "/api/v1/instance": { signin: "access", agent: { on: false, daily_usd: 5 }, activity: false },
+      "/api/v1/instance": {
+        ...INSTANCE["/api/v1/instance"],
+        signin: "access",
+        agent: { on: false, daily_usd: 5 },
+      },
     });
     const { host } = draw(Instance, {});
     await settle(10);
     expect([...host.querySelectorAll("h2")].map((h) => h.textContent)).toEqual([
       "People",
       "Instance",
+      "Limits",
+      "Activity",
     ]);
     expect(host.querySelector("ul.parts")).toBeNull();
-    expect(host.querySelector("table.activity")).toBeNull();
+    expect(host.querySelector("table.activity")).not.toBeNull();
     expect(text(host)).toContain("Sign-in: Cloudflare Access");
     expect(text(host)).toContain("@tempra: off");
+  });
+
+  test("Limits: the cap and the three limits, each with what it guards against", async () => {
+    cache.drop("instance");
+    const sent: unknown[] = [];
+    restore = serve({
+      ...INSTANCE,
+      "/api/v1/instance/parts": { parts: [] },
+    });
+    const served = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        sent.push(JSON.parse(String(init.body)));
+        return new Response(
+          JSON.stringify({
+            ...INSTANCE["/api/v1/instance"].limits,
+            libraries: { value: null, default: 10, set: true },
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return served(input, init);
+    }) as typeof fetch;
+    const { host } = draw(Instance, {});
+    await settle(10);
+    const input = (name: string) => host.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+    // In force: a number, or empty (placeholder "No limit") where there is none.
+    expect(["daily_usd", "libraries", "tokens", "storage_mb"].map((n) => input(n)?.value)).toEqual([
+      "5",
+      "10",
+      "",
+      "500",
+    ]);
+    expect(input("tokens")?.placeholder).toBe("No limit");
+    const hints = [...host.querySelectorAll(".field-hint")].map(text);
+    expect(hints).toContain(
+      "Keeps a runaway agent from making library after library. Default 10; empty for no limit.",
+    );
+    expect(hints).toContain(
+      "Keeps a runaway agent from filling the storage you pay for. Default 100; empty for no limit.",
+    );
+    expect(text(host)).toContain("They apply to everyone here, you included");
+    // Clearing a field and saving removes that limit.
+    const libraries = input("libraries") as HTMLInputElement;
+    libraries.value = "";
+    libraries.form?.requestSubmit();
+    await settle(10);
+    expect(sent).toEqual([{ libraries: null }]);
+    expect(text(host)).toContain("Libraries per person: no limit.");
+    // Some are set: the defaults are a click away.
+    const reset = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent === "Back to the defaults",
+    );
+    reset?.click();
+    await settle(10);
+    expect(sent.at(-1)).toEqual({ libraries: "default", tokens: "default", storage_mb: "default" });
+    expect(limitValue(" 25 ")).toBe(25);
+    expect(limitValue("")).toBeNull();
+    globalThis.fetch = served;
   });
 
   test("offered to the instance's owner alone: the avatar's menu and the settings' sidebar", async () => {

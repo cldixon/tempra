@@ -8,12 +8,25 @@
   import Status from "../Status.svelte";
   import { day } from "../ui";
   import { useScrollToHash, useTitle } from "../ui.svelte.ts";
-  import { invitedWords, loadInstance, mailOn, SIGNIN_WORDS } from "./instance";
+  import {
+    invitedWords,
+    LIMIT_ROWS,
+    type LimitName,
+    type LimitView,
+    limitField,
+    limitHint,
+    limitSaved,
+    limitValue,
+    loadInstance,
+    mailOn,
+    SIGNIN_WORDS,
+  } from "./instance";
 
   /**
    * The instance's settings (TEMPRA-323; tempra-dev service/instances.md, Owner settings), for
    * its owner alone: People (accounts, invitations, who may create libraries), Instance (sign-in,
-   * @tempra, the optional parts) and Activity where Analytics Engine is bound.
+   * the optional parts), Limits (@tempra's daily cap, libraries and tokens per person, storage
+   * per library) and Activity.
    */
   useTitle(() => "Instance");
   const loaded = useLoad(() => "instance", loadInstance);
@@ -89,6 +102,32 @@
       done(`@tempra's daily cap is $${r.daily_usd}.`);
     });
   }
+  /** One limit, from its own form: a number, or empty for no limit. */
+  function setLimit(
+    e: SubmitEvent & { currentTarget: HTMLFormElement },
+    name: LimitName,
+    label: string,
+  ) {
+    e.preventDefault();
+    const value = limitValue(field(e.currentTarget, name));
+    void action.run(async () => {
+      const r = await post<Record<LimitName, LimitView>>(
+        "/api/v1/instance/limits",
+        { [name]: value },
+        "PUT",
+      );
+      done(limitSaved(label, r[name]));
+    });
+  }
+  const resetLimits = () =>
+    action.run(async () => {
+      await post(
+        "/api/v1/instance/limits",
+        { libraries: "default", tokens: "default", storage_mb: "default" },
+        "PUT",
+      );
+      done("The limits are back to their defaults.");
+    });
 </script>
 
 {#snippet removeBody()}
@@ -182,12 +221,6 @@
     <p>
       @tempra: {d.instance.agent.on ? "on" : "off, no Anthropic API key is set"}
     </p>
-    <form class="field-action" onsubmit={setCap}>
-      <Field label="@tempra's daily cap, US dollars" hint="Empty goes back to the default."
-        ><input type="number" name="daily_usd" min="0" step="1" defaultValue={String(d.instance.agent.daily_usd)} /></Field
-      >
-      <Button type="submit" disabled={action.busy}>Change</Button>
-    </form>
     {#if d.parts}
       <h3>Optional parts</h3>
       <ul class="parts">
@@ -198,6 +231,39 @@
           </li>
         {/each}
       </ul>
+    {/if}
+
+    <h2 id="limits">Limits</h2>
+    <p class="small muted">
+      They apply to everyone here, you included, and guard against a runaway agent running up
+      your Cloudflare and Anthropic bills.
+    </p>
+    <form class="field-action" onsubmit={setCap}>
+      <Field
+        label="@tempra's daily cap, US dollars"
+        hint="Caps what @tempra spends on your Anthropic key in a day. Empty goes back to the default."
+        ><input type="number" name="daily_usd" min="0" step="1" defaultValue={String(d.instance.agent.daily_usd)} /></Field
+      >
+      <Button type="submit" disabled={action.busy}>Change</Button>
+    </form>
+    {#each LIMIT_ROWS as row (row.name)}
+      {@const l = d.instance.limits[row.name]}
+      <form class="field-action" onsubmit={(e) => setLimit(e, row.name, row.label)}>
+        <Field label={row.label} hint={limitHint(row.guards, l)}
+          ><input
+            type="number"
+            name={row.name}
+            min="1"
+            step="1"
+            placeholder="No limit"
+            defaultValue={limitField(l)}
+          /></Field
+        >
+        <Button type="submit" disabled={action.busy}>Change</Button>
+      </form>
+    {/each}
+    {#if LIMIT_ROWS.some((row) => d.instance.limits[row.name].set)}
+      <p><Button disabled={action.busy} onclick={resetLimits}>Back to the defaults</Button></p>
     {/if}
 
     {#if d.activity}
