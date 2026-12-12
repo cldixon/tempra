@@ -7,8 +7,12 @@ and export to Google's Open Knowledge Format (OKF) on request.
 
 ## Deploy your own
 
-You need [bun](https://bun.sh) and a Cloudflare account on **Workers Paid ($5 a month)**. Workers
-Free runs a one-person trial, without mail or @tempra.
+You need [bun](https://bun.sh) and a Cloudflare account. **Workers Free should be enough** for a
+small team: every Cloudflare product an instance uses is on the free plan, though this is not yet
+proven on a fresh free account. Cloudflare asks for a payment method to turn on R2 and Zero Trust
+and charges nothing for either. On Free, mail goes only to addresses you verify in Cloudflare, and
+large uploads, imports and exports may hit Free's 10 ms CPU limit; Workers Paid ($5 a month) lifts
+both.
 
 ```sh
 bun create tempra my-tempra
