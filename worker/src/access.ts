@@ -103,19 +103,31 @@ export async function verifyAccessToken(
   return { ok: true, email };
 }
 
-/** The team's keys over the network, kept for 10 minutes per isolate. */
+/** How long a fetch of the team's keys stands before another, even for an unknown key id. */
+export const KEYS_REFRESH_COOLDOWN_MS = 30_000;
+
+/**
+ * The team's keys over the network, kept for 10 minutes per isolate. An unknown key id asks for
+ * them afresh, but at most once every 30 s: a stream of tokens with made-up ids cannot make the
+ * Worker fetch the certs on each request. Until then it answers with the keys it has, so such a
+ * token still fails (closed) as an unknown key.
+ */
 export function fetchedKeys(
   fetcher: (url: string) => Promise<Response> = (url) => fetch(url),
+  clock: () => number = Date.now,
 ): KeySource {
   let cached: { team: string; keys: JsonWebKey[]; at: number } | null = null;
+  let tried: { team: string; at: number } | null = null;
   return async (team, fresh) => {
-    if (!fresh && cached && cached.team === team && Date.now() - cached.at < 600_000) {
-      return cached.keys;
-    }
+    const now = clock();
+    const have = cached?.team === team ? cached : null;
+    if (!fresh && have && now - have.at < 600_000) return have.keys;
+    if (tried?.team === team && now - tried.at < KEYS_REFRESH_COOLDOWN_MS) return have?.keys ?? [];
+    tried = { team, at: now };
     const r = await fetcher(`https://${team}/cdn-cgi/access/certs`).catch(() => null);
-    if (!r?.ok) return cached?.team === team ? cached.keys : [];
+    if (!r?.ok) return have?.keys ?? [];
     const body = (await r.json().catch(() => ({}))) as { keys?: JsonWebKey[] };
-    cached = { team, keys: body.keys ?? [], at: Date.now() };
+    cached = { team, keys: body.keys ?? [], at: now };
     return cached.keys;
   };
 }

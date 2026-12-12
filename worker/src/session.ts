@@ -452,10 +452,24 @@ export function sessionCookie(secret: string): string {
 
 export const clearedSessionCookie = `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 
-/** Where to go after signing in: only a path on this site. */
+// A base no request can name: resolving against it shows whether a path would leave the site.
+const NEXT_BASE = "https://next.invalid";
+
+/**
+ * Where to go after signing in: only a path on this site. A control character is refused
+ * outright (browsers drop a tab or newline, so `/\t/evil.example` would read as `//evil.example`),
+ * and the path must resolve to this origin; what is returned is the resolved path.
+ */
 export function safeNext(next: string | null | undefined): string {
-  if (!next?.startsWith("/") || next.startsWith("//") || next.includes("\\")) {
+  if (!next?.startsWith("/") || next.startsWith("//") || next.includes("\\")) return "/";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: refusing them is the point
+  if (/[\x00-\x1f\x7f]/.test(next)) return "/";
+  let url: URL;
+  try {
+    url = new URL(next, NEXT_BASE);
+  } catch {
     return "/";
   }
-  return next;
+  if (url.origin !== NEXT_BASE) return "/";
+  return url.pathname + url.search + url.hash;
 }

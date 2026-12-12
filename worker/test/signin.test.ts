@@ -327,9 +327,29 @@ describe("magic-link sign-in (v2 spec: Accounts and sign-in)", () => {
     expect(done.status).toBe(303);
   });
 
+  test("a next with a tab in it lands on this site, not //evil.example", async () => {
+    const s = setup();
+    invite(s, "tab@example.com");
+    const smuggled = decodeURIComponent("%2F%09%2Fevil.example");
+    const { r, link } = await signIn(s, "tab@example.com", smuggled);
+    expect(link.next).toBe("/");
+    expect(r.headers.get("Location")).toBe("/");
+  });
+
   test("after sign-in, only a path on this site", () => {
     expect(safeNext("/owner/demo/?at=3")).toBe("/owner/demo/?at=3");
-    for (const bad of ["https://evil.example/", "//evil.example", "/\\evil", ""]) {
+    for (const bad of [
+      "https://evil.example/",
+      "//evil.example",
+      "/\\evil",
+      "",
+      decodeURIComponent("%2F%09%2Fevil.example"),
+      "/\n/evil.example",
+      "/\r/evil.example",
+      "/\x00/evil.example",
+      "/\x7f/evil.example",
+      "/\t\t/evil.example",
+    ]) {
       expect(safeNext(bad)).toBe("/");
     }
   });

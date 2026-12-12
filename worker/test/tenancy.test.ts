@@ -201,7 +201,7 @@ for (const authCache of [false, true])
       expect(rest.status).toBe(404);
       expect((await s.accounts.tokens("user_1"))[0]?.revoked).toBeNull();
 
-      // REST lists are the stranger's own; minting for the owner's library is refused.
+      // REST lists are the stranger's own; minting with a token is refused, whatever library.
       const auth = { Authorization: `Bearer ${other.human}` };
       const libs = (await (
         await s.anon.request("/api/v1/libraries", { headers: auth })
@@ -218,7 +218,7 @@ for (const authCache of [false, true])
         headers: { ...auth, "Content-Type": "application/json" },
         body: JSON.stringify({ library: "lib-1", actor: "claude-code/x", scope: "write" }),
       });
-      expect(forOwnerLib.status).toBe(404);
+      expect(forOwnerLib.status).toBe(403);
     });
 
     test("OAuth consent offers only the signed-in account's libraries", async () => {

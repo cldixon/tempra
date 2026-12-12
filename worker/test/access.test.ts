@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { accessLogoutUrl, fetchedKeys, verifyAccessToken } from "../src/access";
+import {
+  accessLogoutUrl,
+  fetchedKeys,
+  KEYS_REFRESH_COOLDOWN_MS,
+  verifyAccessToken,
+} from "../src/access";
 import { AUD, claims, EMAIL, signer, TEAM } from "./access-jwt";
 
 const app = { team: TEAM, aud: AUD };
@@ -78,17 +83,70 @@ describe("Access's token, checked by the Worker (TEMPRA-246)", async () => {
   test("keys come from the team, are cached, and are fetched afresh for a new key id", async () => {
     const asked: string[] = [];
     let served = [s.jwk];
-    const source = fetchedKeys(async (url) => {
-      asked.push(url);
-      return Response.json({ keys: served });
-    });
+    let now = 1_000_000;
+    const source = fetchedKeys(
+      async (url) => {
+        asked.push(url);
+        return Response.json({ keys: served });
+      },
+      () => now,
+    );
     expect(await source(TEAM, false)).toEqual([s.jwk]);
     expect(await source(TEAM, false)).toEqual([s.jwk]);
     expect(asked).toEqual([`https://${TEAM}/cdn-cgi/access/certs`]);
     const rotated = await signer("key-2");
     served = [rotated.jwk];
+    now += KEYS_REFRESH_COOLDOWN_MS;
     expect((await verifyAccessToken(await rotated.sign(claims()), app, source)).ok).toBe(true);
     expect(asked).toHaveLength(2);
+  });
+
+  test("unknown key ids fetch the keys at most once every 30 s, and still fail closed", async () => {
+    let asked = 0;
+    let now = 1_000_000;
+    const source = fetchedKeys(
+      async () => {
+        asked++;
+        return Response.json({ keys: [s.jwk] });
+      },
+      () => now,
+    );
+    const stranger = await signer("made-up");
+    for (let i = 0; i < 20; i++) {
+      const token = await stranger.sign(claims());
+      expect(await verifyAccessToken(token, app, source)).toEqual({
+        ok: false,
+        why: "unknown key",
+      });
+    }
+    expect(asked).toBe(1);
+    now += KEYS_REFRESH_COOLDOWN_MS - 1;
+    await verifyAccessToken(await stranger.sign(claims()), app, source);
+    expect(asked).toBe(1);
+    now += 1;
+    expect((await verifyAccessToken(await stranger.sign(claims()), app, source)).ok).toBe(false);
+    expect(asked).toBe(2);
+    // The real key still verifies throughout.
+    expect((await verifyAccessToken(await s.sign(claims()), app, source)).ok).toBe(true);
+    expect(asked).toBe(2);
+  });
+
+  test("with no keys yet, a cooldown answers none: closed", async () => {
+    let now = 1_000_000;
+    let asked = 0;
+    const source = fetchedKeys(
+      async () => {
+        asked++;
+        return new Response("down", { status: 502 });
+      },
+      () => now,
+    );
+    expect(await source(TEAM, false)).toEqual([]);
+    expect(await source(TEAM, true)).toEqual([]);
+    expect(asked).toBe(1);
+    now += KEYS_REFRESH_COOLDOWN_MS;
+    expect(await source(TEAM, false)).toEqual([]);
+    expect(asked).toBe(2);
   });
 
   test("a failing certs endpoint keeps the keys it had, or has none", async () => {

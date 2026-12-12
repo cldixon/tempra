@@ -14,6 +14,7 @@
       },
       "domains": [],
       "workersDev": false,
+      "previewUrls": false,
       "triggers": [
         {
           "type": "scheduled",
@@ -210,6 +211,7 @@
       },
       "domains": ["tempra.dev", "app.tempra.dev", "www.tempra.dev"],
       "workersDev": false,
+      "previewUrls": false,
       "triggers": [
         {
           "type": "scheduled",
@@ -411,6 +413,7 @@
       },
       "domains": ["staging.tempra.dev"],
       "workersDev": false,
+      "previewUrls": false,
       "triggers": [
         {
           "type": "scheduled",
@@ -612,6 +615,7 @@
       },
       "domains": ["pr-7.tempra.dev"],
       "workersDev": false,
+      "previewUrls": false,
       "triggers": [
         {
           "type": "queue",

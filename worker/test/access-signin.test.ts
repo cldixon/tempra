@@ -135,6 +135,7 @@ describe("sign-in through Cloudflare Access (TEMPRA-246)", () => {
       ["/sign-in", ACCESS_PATH],
       ["/sign-in?next=https%3A%2F%2Fevil.example", ACCESS_PATH],
       ["/sign-in?next=%2F%2Fevil.example", ACCESS_PATH],
+      ["/sign-in?next=%2F%09%2Fevil.example", ACCESS_PATH],
     ]) {
       const r = await s.anon.request(from as string, { redirect: "manual" });
       expect([from, r.status, r.headers.get("Location")]).toEqual([from, 303, to]);
@@ -224,7 +225,12 @@ describe("sign-in through Cloudflare Access (TEMPRA-246)", () => {
   test("next is validated as sign-in validates it", async () => {
     const { s, token } = await accessInstance();
     await s.accounts.user("ann@example.com");
-    for (const bad of ["https://evil.example/", "//evil.example", "/\\evil.example"]) {
+    for (const bad of [
+      "https://evil.example/",
+      "//evil.example",
+      "/\\evil.example",
+      "/\t/evil.example",
+    ]) {
       const r = await viaAccess(
         s,
         await token("ann@example.com"),

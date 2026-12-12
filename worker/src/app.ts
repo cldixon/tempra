@@ -135,7 +135,7 @@ export interface Deps extends UsageDeps {
    * fetch. Tests pass a double.
    */
   fetch?: FetchFn;
-  /** Checks for /healthz: each dependency's name and "ok" or what failed. */
+  /** Checks for /healthz: each dependency's name and "ok" or "failed". */
   health?: () => Promise<Record<string, string>>;
   /** Nightly exports in R2 (spec: Backups and recovery), for the UI. */
   exports?: ExportStore;
@@ -467,12 +467,13 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
       : c.json({ error: "No such route.", code: "no_route" }, 404),
   );
 
-  // Spec: Observability. Public, and says only which dependency failed.
+  // Spec: Observability. Public, so it says only whether the instance is healthy: 200 or 503.
+  // What failed goes to the log; the checks are cached per isolate (index.ts).
   app.get("/healthz", async (c) => {
     const health = deps(c.env).health;
     const checks = health ? await health() : {};
     const ok = Object.values(checks).every((v) => v === "ok");
-    return c.json({ ok, checks }, ok ? 200 : 503);
+    return c.json({ ok }, ok ? 200 : 503, { "Cache-Control": "no-store" });
   });
 
   // The static assets' prefixes (TEMPRA-174): a file there is served before the Worker runs, so
@@ -1331,7 +1332,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   /**
    * Management routes are human-only (spec: HTTP API): the signed-in person's session, or a
    * human: bearer token acting for the person who minted it, on that person's own libraries and
-   * tokens.
+   * tokens. Minting a token takes the session (POST /api/v1/tokens).
    */
   const human = async (c: C) => {
     const d = deps(c.env);
@@ -1667,6 +1668,16 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
 
   app.post("/api/v1/tokens", async (c) => {
     const { d, user, session } = await human(c);
+    // Tokens are minted only by a person signed in to the app. A bearer token cannot mint
+    // another: a leaked token, however narrow, must not become one for every library the person
+    // reaches, at any scope, prefix or expiry. Listing and revoking still take a human: token.
+    if (!session) {
+      throw new StoreError(
+        403,
+        "session_only",
+        "Tokens are minted in the app by a signed-in person; a token cannot mint another.",
+      );
+    }
     const body = await c.req
       .json<{
         library?: string;
@@ -1686,7 +1697,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
         (l.role === "owner" && l.slug === body.library),
     );
     if (!lib) throw new StoreError(404, "no_library", `There is no library ${body.library ?? ""}.`);
-    // A person signed in to the app may mint a token as themselves (human:); a token may not.
+    // The person signed in may mint a token as themselves (human:).
     const fields = checkNewToken(
       {
         actor: body.actor ?? "",
@@ -1695,7 +1706,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
         expires: body.expires,
         mcpTiers: body.mcp_tiers,
       },
-      session ? session.actor : null,
+      session.actor,
     );
     if (lib.role === "read" && fields.scope === "write") {
       throw new StoreError(

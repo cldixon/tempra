@@ -228,14 +228,25 @@ describe("libraries and tokens", () => {
       body: JSON.stringify({ library: "demo", actor: "human:owner", scope: "write" }),
     });
     expect(human.status).toBe(403);
-    const made = await call("/api/v1/tokens", {
+    // A token never mints another, however narrow the one asked for: a leaked token would
+    // otherwise become one for any library the person reaches, at any scope or expiry.
+    const narrow = {
+      library: "demo",
+      actor: "process:nightly",
+      scope: "read",
+      expires: "2099-01-01",
+    };
+    const byToken = await call("/api/v1/tokens", { method: "POST", body: JSON.stringify(narrow) });
+    expect(byToken.status).toBe(403);
+    expect(await byToken.text()).toContain("session_only");
+    expect((await s.accounts.tokens("user_1")).map((t) => t.actor)).not.toContain(
+      "process:nightly",
+    );
+    // Minted in the app, a human: token lists and revokes it.
+    const made = await s.app.request("/api/v1/tokens", {
       method: "POST",
-      body: JSON.stringify({
-        library: "demo",
-        actor: "process:nightly",
-        scope: "read",
-        expires: "2099-01-01",
-      }),
+      headers: { Origin: ORIGIN, "Content-Type": "application/json" },
+      body: JSON.stringify(narrow),
     });
     expect(made.status).toBe(201);
     const token = (await made.json()) as { id: string; secret: string; expires: string };

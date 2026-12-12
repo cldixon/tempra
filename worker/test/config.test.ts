@@ -277,6 +277,7 @@ describe("an instance from tempra.config.json", () => {
     name: string;
     domains: string[];
     workersDev: boolean;
+    previewUrls: boolean;
     triggers: { type: string; name?: string }[];
     env: Record<string, Record<string, unknown>>;
   };
@@ -299,6 +300,8 @@ describe("an instance from tempra.config.json", () => {
     expect(w.name).toBe("acme-docs");
     expect(w.domains).toEqual([]);
     expect(w.workersDev).toBe(true);
+    // workers.dev is its only route, but never a version's own preview URL.
+    expect(w.previewUrls).toBe(false);
     // D1 by name alone and KV with no id: cf deploy finds or creates them.
     expect(w.env.DB).toEqual({ type: "d1", name: "acme-docs-accounts" });
     expect(w.env.OAUTH_KV).toEqual({ type: "kv" });
@@ -373,6 +376,7 @@ describe("an instance from tempra.config.json", () => {
     const w = await build({ worker: "acme-docs", domain: "docs.acme.example" });
     expect(w.domains).toEqual(["docs.acme.example"]);
     expect(w.workersDev).toBe(false);
+    expect(w.previewUrls).toBe(false);
     expect(w.env.APP_ORIGIN).toMatchObject({ value: "https://docs.acme.example" });
   });
 

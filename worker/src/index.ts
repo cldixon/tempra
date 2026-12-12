@@ -172,6 +172,49 @@ function meterTo(env: Env): (e: Parameters<typeof usagePoint>[0]) => void {
 const authCache = new AuthCache();
 let authenticate: ReturnType<typeof d1Authenticate> | undefined;
 
+/**
+ * /healthz's checks (D1, an R2 list, a Durable Object's ping), run at most once a minute per
+ * isolate: the route is public, and each check costs a query, a billed list or a wake. A failure
+ * is kept for 10 s only, so a recovery shows soon. What failed is logged, never sent.
+ */
+const HEALTH_OK_MS = 60_000;
+const HEALTH_FAILED_MS = 10_000;
+let healthCache: { until: number; checks: Promise<Record<string, string>> } | undefined;
+
+function isolateHealth(env: Env): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (healthCache && now < healthCache.until) return healthCache.checks;
+  const entry = { until: now + HEALTH_OK_MS, checks: runHealthChecks(env) };
+  healthCache = entry;
+  void entry.checks.then((checks) => {
+    if (Object.values(checks).some((v) => v !== "ok")) entry.until = now + HEALTH_FAILED_MS;
+  });
+  return entry.checks;
+}
+
+async function runHealthChecks(env: Env): Promise<Record<string, string>> {
+  const check = async (name: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+      return "ok";
+    } catch (e) {
+      console.error(
+        JSON.stringify({ healthz: name, error: e instanceof Error ? e.message : String(e) }),
+      );
+      return "failed";
+    }
+  };
+  const [d1, r2, durableObjects] = await Promise.all([
+    check("d1", () => env.DB.prepare("SELECT 1").first()),
+    check("r2", () => env.BLOBS.list({ limit: 1 })),
+    check("durable_objects", async () => {
+      const r = await libraryStub(env, "_healthz").ping();
+      if (r !== "ok") throw new Error("unexpected reply");
+    }),
+  ]);
+  return { d1, r2, durable_objects: durableObjects };
+}
+
 const depsFor = (env: Env): Deps => {
   // Each query in the request's D1 session (TEMPRA-85, d1session.ts), the binding outside one.
   const db = routedDb(env.DB);
@@ -230,25 +273,7 @@ const depsFor = (env: Env): Deps => {
         } while (cursor);
       }
     },
-    health: async () => {
-      const check = async (fn: () => Promise<unknown>) => {
-        try {
-          await fn();
-          return "ok";
-        } catch (e) {
-          return e instanceof Error ? e.message : String(e);
-        }
-      };
-      const [d1, r2, durableObjects] = await Promise.all([
-        check(() => env.DB.prepare("SELECT 1").first()),
-        check(() => env.BLOBS.list({ limit: 1 })),
-        check(async () => {
-          const r = await libraryStub(env, "_healthz").ping();
-          if (r !== "ok") throw new Error("unexpected reply");
-        }),
-      ]);
-      return { d1, r2, durable_objects: durableObjects };
-    },
+    health: () => isolateHealth(env),
     recovery: {
       async restore(doId, target, actor) {
         const stub = libraryStub(env, doId);

@@ -281,6 +281,9 @@ export function workerConfig(
     // nothing. In CI, cf deploy takes over a domain another Worker holds.
     domains: host ? [host, ...(d.aliases ?? []), ...(d.redirects ?? [])] : [],
     workersDev: !local && !d.host,
+    // Never a version's own workers.dev URL (`<version>-<name>.<subdomain>.workers.dev`): left
+    // unset, the account's setting decides, and a preview URL is another origin into the Worker.
+    previewUrls: false,
 
     // The daily blob sweep, operator digest and people's digests (v2 spec: A3), after the
     // libraries' 03:00 exports; every 5 minutes, batched notification mail (TEMPRA-74). The
