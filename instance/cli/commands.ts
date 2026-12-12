@@ -8,6 +8,8 @@
  * (`bunx cf auth login`, whose default scopes cover Workers, D1, R2, Queues, Zero Trust and Access)
  * or, in CI, with CLOUDFLARE_API_TOKEN. `tempra ci` makes that token for deploy-on-push.
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type Deployment,
@@ -49,6 +51,14 @@ import {
 import { LOCAL_D1_ID } from "../config.ts";
 import { mail } from "./mail.ts";
 import { destroy, logs, status, update } from "./manage.ts";
+import {
+  domainTaken,
+  type Found,
+  markBucket,
+  notOurs,
+  type Ownership,
+  ownership,
+} from "./ownership.ts";
 import {
   askSettings,
   domainProblem,
@@ -123,7 +133,8 @@ The end
   destroy               Delete the instance from Cloudflare: its Worker, database, bucket, queues,
                         KV namespace and Access application. Lists them first and asks you to type
                         the Worker's name; --dry-run only lists. In CI or a script, only with
-                        --yes <the Worker's name>`;
+                        --yes <the Worker's name>. Leaves, and names, anything of the instance's
+                        names that is not the instance's own`;
 
 /** An error the CLI reports as one line and exit code 1. */
 export class CliError extends Error {}
@@ -269,9 +280,16 @@ export async function secretNames(ctx: Ctx, worker: string): Promise<string[] | 
   }
 }
 
-/** Sets a secret on the Worker; a failure never repeats the value. */
+/**
+ * Sets a secret on the Worker; a failure never repeats the value. The value goes to cf in a file
+ * only this user can read (`--text @<file>`, which cf reads for any text flag), not on cf's
+ * command line, where other processes on the machine could read it; the file is gone after.
+ */
 async function setSecret(ctx: Ctx, worker: string, name: string, value: string): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "tempra-secret-"));
+  const file = join(dir, "value");
   try {
+    writeFileSync(file, value, { mode: 0o600 });
     await ctx.cf([
       "workers",
       "secrets",
@@ -282,13 +300,15 @@ async function setSecret(ctx: Ctx, worker: string, name: string, value: string):
       "--type",
       "secret_text",
       "--text",
-      value,
+      `@${file}`,
     ]);
   } catch (e) {
     const why = String((e as Error)?.message ?? e)
       .split(value)
       .join("…");
     throw new CliError(`Could not set ${name} on ${worker}:\n${why}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -581,6 +601,8 @@ export interface Checked {
   team: string | null;
   /** A workers.dev subdomain setup will register for the account (`--subdomain`), or null. */
   newSubdomain: string | null;
+  /** Whose the resources of the instance's names are (ownership.ts); null before it is read. */
+  found: Found | null;
 }
 
 /** The zones a domain could be on, most specific first: docs.acme.dev, acme.dev. */
@@ -611,6 +633,7 @@ export async function check(
     host: d.host ?? null,
     team: null,
     newSubdomain: null,
+    found: null,
   };
 
   const who = await whoami(ctx);
@@ -648,8 +671,9 @@ export async function check(
   );
 
   // The domain's zone.
+  let zone: Awaited<ReturnType<typeof findZone>> = null;
   if (d.host) {
-    const zone = await findZone(ctx, d.host, account?.id);
+    zone = await findZone(ctx, d.host, account?.id);
     if (!zone) {
       gaps.push(
         `${d.host} is not on a zone in this account. Add its domain at https://dash.cloudflare.com/?to=/:account/add-site, or set it up on workers.dev instead: \`bun run setup --domain ""\`.`,
@@ -662,9 +686,8 @@ export async function check(
   }
 
   // R2.
-  let bucketExists = false;
   try {
-    bucketExists = (await buckets(ctx.cf)).includes(d.r2);
+    await buckets(ctx.cf);
   } catch (e) {
     const why = String((e as Error)?.message ?? e);
     gaps.push(
@@ -699,10 +722,21 @@ export async function check(
       result.host = `${d.name}.${sub}.workers.dev`;
     }
   }
+
+  // The instance's names: what exists of them must be this instance's, and its domain free.
+  const found = await ownership(ctx, d);
+  result.found = found;
+  for (const x of notOurs(found)) gaps.push(takenGap(x));
+  if (zone && d.host) {
+    const ours = found.worker.exists && found.worker.ours === true;
+    const taken = await domainTaken(ctx, d, zone.id, ours);
+    if (taken) gaps.push(taken);
+  }
   if (gaps.length) return result;
 
   // What exists, for the plan.
-  const dbId = await d1Id(d.d1.name, ctx.cf).catch(() => null);
+  const dbId = found.d1.id;
+  const bucketExists = found.r2?.exists ?? false;
   result.owned = dbId ? await claimed(ctx, d) : false;
   if (result.newSubdomain) {
     plan.push(
@@ -734,6 +768,17 @@ export async function check(
   plan.push(`deploy the Worker ${d.name}${d.host ? ` on ${d.host}` : " on workers.dev"}`);
   return result;
 }
+
+/** A resource of the instance's names that is not its own, as a gap. */
+function takenGap(x: Ownership): string {
+  const rename =
+    "choose another Worker name, which names every resource of the instance: `bun run setup --worker <another>`.";
+  return x.ours === null
+    ? `${capital(x.what)} exists, and whether it is this instance's could not be checked: ${x.why}. Run setup again; if it keeps failing, ${rename}`
+    : `${capital(x.what)} already exists and is not this instance's: ${x.why}. Setup would ${x.what.startsWith("the Worker") ? "overwrite" : "take over"} it: ${rename}`;
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ------------------------------------------------------------------ setup: the owner
 
@@ -869,6 +914,8 @@ export async function setup(ctx: Ctx, argv: string[]): Promise<void> {
   // The resources, the migrations and the owner, before any Worker answers.
   const dbId = await migrate(ctx, d);
   await findOrCreateBucket(d.r2, ctx.cf);
+  // Says the bucket is this instance's, for the next setup and for destroy (ownership.ts).
+  if (!checked.found?.r2?.marked) await markBucket(ctx, d);
   await ensureQueuesNamed(queueNames(d), ctx.cf);
   let owned = checked.owned === true;
   if (email) {
@@ -1015,9 +1062,10 @@ export async function dev(ctx: Ctx, args: string[]): Promise<number> {
 /**
  * What `tempra deploy` needs of an API token, as the dashboard's token template names them
  * (developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/): the Worker,
- * its KV namespace (OAuth), R2 bucket, D1 database (migrations) and Queues, the account's settings,
- * and the user's details and memberships (cf's whoami); Workers Routes on the zone with a domain.
- * Nothing for Access: deploy never calls it.
+ * its KV namespace (OAuth), R2 bucket, D1 database (migrations) and Queues; Workers Routes on the
+ * instance's zone with a domain (its Custom Domain). Nothing for Access (setup makes the
+ * application on the owner's machine; a deploy never calls it), and nothing to read the user or
+ * list accounts: the workflow gives cf CLOUDFLARE_ACCOUNT_ID, so cf never looks the account up.
  */
 export function deployPermissions(
   withDomain: boolean,
@@ -1028,25 +1076,38 @@ export function deployPermissions(
     { key: "workers_r2", type: "edit", label: "Account: Workers R2 Storage Edit" },
     { key: "d1", type: "edit", label: "Account: D1 Edit" },
     { key: "queues", type: "edit", label: "Account: Queues Edit" },
-    { key: "account_settings", type: "read", label: "Account: Account Settings Read" },
     ...(withDomain
-      ? [{ key: "workers_routes", type: "edit", label: "Zone: Workers Routes Edit (all zones)" }]
+      ? [
+          {
+            key: "workers_routes",
+            type: "edit",
+            label: "Zone: Workers Routes Edit (the instance's zone only)",
+          },
+        ]
       : []),
-    { key: "user_details", type: "read", label: "User: User Details Read" },
-    { key: "memberships", type: "read", label: "User: Memberships Read" },
   ];
 }
 
-/** The dashboard's "create token" page with the permissions filled in (a user token). */
-export function tokenUrl(name: string, withDomain: boolean): string {
-  const keys = deployPermissions(withDomain).map(({ key, type }) => ({ key, type }));
-  return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${encodeURIComponent(JSON.stringify(keys))}&accountId=*&zoneId=all&name=${encodeURIComponent(name)}`;
+/**
+ * The dashboard's "create token" page with the permissions filled in, for one account and, with a
+ * domain, one zone (a zone of null: the instance has a domain but its zone was not found, so the
+ * owner picks it).
+ */
+export function tokenUrl(name: string, accountId: string, zone?: { id: string } | null): string {
+  const keys = deployPermissions(zone !== undefined).map(({ key, type }) => ({ key, type }));
+  const params = new URLSearchParams({
+    permissionGroupKeys: JSON.stringify(keys),
+    accountId,
+    ...(zone && { zoneId: zone.id }),
+    name,
+  });
+  return `https://dash.cloudflare.com/profile/api-tokens?${params}`;
 }
 
 /**
- * Deploy on push: opens the token page with what `tempra deploy` needs, reads the token from a
- * hidden prompt (never shown or logged), then stores it, and the account's id, as the GitHub
- * repository's secrets with gh when it can; else says how.
+ * Deploy on push: opens the token page with what `tempra deploy` needs, for this account (and
+ * zone) only, reads the token from a hidden prompt (never shown or logged), then stores it, and
+ * the account's id, as the GitHub repository's secrets with gh when it can; else says how.
  */
 export async function ci(ctx: Ctx, _args: string[]): Promise<void> {
   const d = deployment(ctx);
@@ -1054,9 +1115,22 @@ export async function ci(ctx: Ctx, _args: string[]): Promise<void> {
   const accounts = who.accounts ?? [];
   const accountId =
     ctx.env.CLOUDFLARE_ACCOUNT_ID ?? (accounts.length === 1 ? accounts[0]?.id : undefined);
-  const url = tokenUrl(`Tempra deploy (${d.name})`, !!d.host);
+  if (!accountId) {
+    const list = accounts.map(
+      (a) => `    export CLOUDFLARE_ACCOUNT_ID=${a.id}   # ${a.name ?? ""}`,
+    );
+    throw new CliError(
+      accounts.length > 1
+        ? `The token is made for one account, and your Cloudflare login reaches ${accounts.length}. Pick the instance's, then run ci again:\n${list.join("\n")}`
+        : "The token is made for one account: sign in with `bunx cf auth login`, or set CLOUDFLARE_ACCOUNT_ID, then run ci again.",
+    );
+  }
+  const zone = d.host ? await findZone(ctx, d.host, accountId) : undefined;
+  const url = tokenUrl(`Tempra deploy (${d.name})`, accountId, zone);
+  const pick =
+    zone === null ? ` Pick the zone of ${d.host} under Zone Resources (it was not found).` : "";
   ctx.log(
-    `Deploy on push needs a Cloudflare API token for the repository. Create one here (the permissions are filled in; pick the account${d.host ? " and the zone" : ""}):\n\n  ${url}\n\nIt needs:\n${deployPermissions(
+    `Deploy on push needs a Cloudflare API token for the repository. Create one here (the permissions, the account${zone ? " and the zone" : ""} are filled in).${pick}\n\n  ${url}\n\nIt needs:\n${deployPermissions(
       !!d.host,
     )
       .map((p) => `  - ${p.label}`)
@@ -1073,7 +1147,7 @@ export async function ci(ctx: Ctx, _args: string[]): Promise<void> {
   const ghReady = github && (await ctx.exec(["gh", "auth", "status"])).code === 0;
   if (!ghReady) {
     ctx.log(
-      `${github ? "gh is not signed in" : "This folder has no GitHub remote, or gh is not installed"}, so the token was not stored. In the repository's settings (Secrets and variables, Actions) add:\n  - CLOUDFLARE_API_TOKEN: the token you just made\n${accountId ? `  - CLOUDFLARE_ACCOUNT_ID: ${accountId}\n` : ""}Then every push to main deploys.`,
+      `${github ? "gh is not signed in" : "This folder has no GitHub remote, or gh is not installed"}, so the token was not stored. In the repository's settings (Secrets and variables, Actions) add:\n  - CLOUDFLARE_API_TOKEN: the token you just made\n  - CLOUDFLARE_ACCOUNT_ID: ${accountId}\nThen every push to main deploys.`,
     );
     return;
   }
@@ -1083,15 +1157,12 @@ export async function ci(ctx: Ctx, _args: string[]): Promise<void> {
       `gh could not set CLOUDFLARE_API_TOKEN:\n${set.output.split(token).join("…")}`,
     );
   }
-  if (accountId) {
-    const acc = await ctx.exec(["gh", "secret", "set", "CLOUDFLARE_ACCOUNT_ID"], {
-      input: accountId,
-    });
-    if (acc.code !== 0)
-      throw new CliError(`gh could not set CLOUDFLARE_ACCOUNT_ID:\n${acc.output}`);
-  }
+  const acc = await ctx.exec(["gh", "secret", "set", "CLOUDFLARE_ACCOUNT_ID"], {
+    input: accountId,
+  });
+  if (acc.code !== 0) throw new CliError(`gh could not set CLOUDFLARE_ACCOUNT_ID:\n${acc.output}`);
   ctx.log(
-    `Stored CLOUDFLARE_API_TOKEN${accountId ? " and CLOUDFLARE_ACCOUNT_ID" : ""} in ${github}. Every push to main now deploys (.github/workflows/deploy.yml).`,
+    `Stored CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in ${github}. Every push to main now deploys (.github/workflows/deploy.yml).`,
   );
 }
 

@@ -113,13 +113,24 @@ export default defineTempra({ dir: import.meta.dirname });
   };
 }
 
-/** Deploys on every push to main with the repository's CLOUDFLARE_API_TOKEN; skips without it. */
+/** The actions the deploy workflow uses, pinned to the commits of these releases. */
+export const CHECKOUT_VERSION = "v6.1.0";
+export const CHECKOUT_SHA = "d23441a48e516b6c34aea4fa41551a30e30af803";
+export const SETUP_BUN_VERSION = "v2.2.0";
+export const SETUP_BUN_SHA = "0c5077e51419868618aeaa5fe8019c62421857d6";
+
+/**
+ * Deploys on every push to main with the repository's CLOUDFLARE_API_TOKEN; skips without it. The
+ * secrets reach only the deploy step (not checkout or `bun install`, which runs packages' install
+ * scripts), and the actions are pinned to commits, their versions in comments.
+ */
 export const DEPLOY_WORKFLOW = `name: Deploy
 
 # Deploys this Tempra instance on every push to main with the repository secrets
 # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. \`bun run ci\` makes the token (Workers, KV, R2,
-# D1 and Queues; no Access permissions: a deploy never calls Access) and sets both secrets with gh.
-# Without the token it skips with a notice. \`tempra deploy\` never prints a setup code.
+# D1 and Queues on this account, Workers Routes on the instance's zone; no Access permissions: a
+# deploy never calls Access) and sets both secrets with gh. Without the token it skips with a
+# notice. The secrets are given to the deploy step only. \`tempra deploy\` never prints a setup code.
 on:
   push:
     branches: [main]
@@ -136,21 +147,26 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     env:
-      CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
-      ACCOUNT: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Whether the token is set, not the token: the steps before the deploy never see it.
+      HAS_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
       CF_SEND_TELEMETRY: "false"
     steps:
       - name: No token, no deploy
-        if: env.CLOUDFLARE_API_TOKEN == ''
+        if: env.HAS_TOKEN != 'true'
         run: echo "::notice::Not deploying. Add the CLOUDFLARE_API_TOKEN repository secret to deploy on push."
-      - uses: actions/checkout@v5
-        if: env.CLOUDFLARE_API_TOKEN != ''
-      - uses: oven-sh/setup-bun@v2
-        if: env.CLOUDFLARE_API_TOKEN != ''
+      - uses: actions/checkout@${CHECKOUT_SHA} # ${CHECKOUT_VERSION}
+        if: env.HAS_TOKEN == 'true'
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@${SETUP_BUN_SHA} # ${SETUP_BUN_VERSION}
+        if: env.HAS_TOKEN == 'true'
       - run: bun install --frozen-lockfile
-        if: env.CLOUDFLARE_API_TOKEN != ''
+        if: env.HAS_TOKEN == 'true'
       - name: Deploy
-        if: env.CLOUDFLARE_API_TOKEN != ''
+        if: env.HAS_TOKEN == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -n "$ACCOUNT" ]; then export CLOUDFLARE_ACCOUNT_ID="$ACCOUNT"; fi
           bun run deploy
@@ -211,7 +227,8 @@ and sets both secrets with \`gh\` (or says how to add them yourself).
 
 **The end.** \`bun run destroy\` lists everything of the instance in your account (its Worker with
 every library, database, bucket, queues, KV namespace and Access application), asks you to type the
-Worker's name, and deletes them. It touches nothing else.
+Worker's name, and deletes them. It touches nothing else, and leaves anything with its names that is
+not the instance's own (another Worker, database or bucket), saying which and why.
 `;
 }
 

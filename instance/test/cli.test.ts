@@ -1,6 +1,14 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveDeployment } from "../../worker/config.ts";
@@ -62,8 +70,21 @@ interface Account {
   queues?: string[];
   /** Fail creating an Access application (not for want of permission) this many times. */
   appCreateFailures?: number;
-  /** Other Workers in the account, as `cf workers list` answers (each with its workers.dev URL). */
-  workers?: { name: string; subdomain?: { enabled?: boolean; url?: string } }[];
+  /**
+   * Other Workers in the account, as `cf workers list` answers (each with its workers.dev URL);
+   * `version` is its live version as `cf workers versions get` answers, bindings included.
+   */
+  workers?: {
+    name: string;
+    subdomain?: { enabled?: boolean; url?: string };
+    version?: Record<string, unknown>;
+  }[];
+  /** The instance's D1 database exists, holding someone else's tables. */
+  foreignDb?: boolean;
+  /** DNS records in the account's zones, as `cf dns records list` answers. */
+  dns?: { name: string; type: string; content: string }[];
+  /** Workers' Custom Domains, as GET /workers/domains answers (with an API token). */
+  domains?: { hostname: string; service: string }[];
   /** Zero Trust organization creation refused (not the name, not permission). */
   orgCreateRefused?: boolean;
   /** Email Sending: the sending domains each zone has, and whether their DNS is ready. */
@@ -93,6 +114,7 @@ function fakeCloudflare(a: Account = {}) {
       name: string;
       subdomain?: { enabled?: boolean; url?: string };
       deployed_on?: string;
+      version?: Record<string, unknown>;
     }[],
     sending: [...(a.sending ?? [])].map((x, i) => ({ id: `snd-${i}`, ...x })) as {
       id: string;
@@ -105,7 +127,15 @@ function fakeCloudflare(a: Account = {}) {
     consumers: [] as { consumer_id: string; queue_id: string; script: string }[],
     /** Object keys in the instance's bucket. */
     objects: [] as string[],
-    versions: [] as { id: string; annotations: Record<string, string> }[],
+    versions: [] as {
+      id: string;
+      annotations: Record<string, string>;
+      bindings?: Record<string, unknown>[];
+    }[],
+    /** Secrets' values as cf read them (from the file `--text @<file>` names). */
+    secretValues: {} as Record<string, string>,
+    /** The permission bits of the file each secret's value came in. */
+    secretModes: {} as Record<string, number>,
     team: a.team === undefined ? "acme.cloudflareaccess.com" : a.team,
     idps: [...(a.idps ?? [{ id: "otp", type: "onetimepin" }])],
     policies: [...(a.policies ?? [])],
@@ -117,6 +147,12 @@ function fakeCloudflare(a: Account = {}) {
     state.db = migratedDb();
     state.dbId = "old-d1";
     state.migrated = true;
+  }
+  if (a.foreignDb) {
+    state.db = new Database(":memory:");
+    state.db.run("CREATE TABLE orders (id INTEGER PRIMARY KEY)");
+    state.db.run("CREATE TABLE customers (id INTEGER PRIMARY KEY)");
+    state.dbId = "their-d1";
   }
   /** What changed, as "verb thing", in order (with `deploy` entries pushed by the harness). */
   const events: string[] = [];
@@ -159,7 +195,7 @@ function fakeCloudflare(a: Account = {}) {
       throw new Error(`cf ${j} asked for confirmation (pass --force)`);
     }
     if (on("workers delete")) {
-      if (state.consumers.length) {
+      if (state.consumers.some((c) => c.script === args[2])) {
         throw new Error(
           "cf workers delete exited 1: [10064] Cannot delete this Worker as it is a consumer for a Queue.",
         );
@@ -175,6 +211,19 @@ function fakeCloudflare(a: Account = {}) {
       });
     }
     if (on("workers versions list")) return JSON.stringify(state.versions);
+    if (on("workers versions get")) {
+      const worker = state.workers.find((w) => w.name === args[args.indexOf("--worker-id") + 1]);
+      if (!worker) throw new Error("cf workers versions get exited 1: [10007] no such Worker");
+      if (worker.version) return JSON.stringify(worker.version);
+      const v =
+        args[3] === "latest" ? state.versions[0] : state.versions.find((x) => x.id === args[3]);
+      if (!v) throw new Error("cf workers versions get exited 1: [10007] no such version");
+      return JSON.stringify(v);
+    }
+    if (on("dns records list")) {
+      const name = args[args.indexOf("--name") + 1];
+      return JSON.stringify((a.dns ?? []).filter((r) => r.name === name));
+    }
     const zoneOf = () => args[args.indexOf("-z") + 1]?.replace(/^zone-/, "");
     if (on("email-sending subdomains list")) {
       return JSON.stringify(
@@ -236,7 +285,20 @@ function fakeCloudflare(a: Account = {}) {
       events.push(`delete consumer ${args[3]}`);
       return "{}";
     }
-    if (on("r2 objects list")) return JSON.stringify(state.objects.map((key) => ({ key })));
+    if (on("r2 objects list")) {
+      const prefix = args.includes("--prefix") ? (args[args.indexOf("--prefix") + 1] ?? "") : "";
+      return JSON.stringify(
+        state.objects.filter((k) => k.startsWith(prefix)).map((key) => ({ key })),
+      );
+    }
+    if (on("r2 objects put")) {
+      const bucket = args[args.indexOf("--bucket-name") + 1] ?? "";
+      if (!state.buckets.includes(bucket))
+        throw new Error("cf r2 objects put exited 1: [10006] no such bucket");
+      if (!state.objects.includes(args[3] ?? "")) state.objects.push(args[3] ?? "");
+      events.push(`mark bucket ${bucket}`);
+      return "{}";
+    }
     if (on("r2 objects bulk-delete")) {
       // cf cannot send the bodyless delete-everything form.
       if (!args.includes("--body")) throw new Error("--body is required for this command.");
@@ -316,6 +378,13 @@ function fakeCloudflare(a: Account = {}) {
       return JSON.stringify(state.secrets.map((name) => ({ name })));
     }
     if (on("workers secrets update")) {
+      const text = args[args.indexOf("--text") + 1] ?? "";
+      // cf reads a text flag's value from the file `@<path>` names.
+      state.secretValues[args[3] ?? ""] = text.startsWith("@")
+        ? readFileSync(text.slice(1), "utf8")
+        : text;
+      if (text.startsWith("@"))
+        state.secretModes[args[3] ?? ""] = statSync(text.slice(1)).mode & 0o777;
       state.secrets.push(args[3] ?? "");
       events.push(`secret ${args[3]}`);
       return "{}";
@@ -454,6 +523,12 @@ function harness(o: Options = {}) {
         cloud.state.versions.unshift({
           id: `ver-${cloud.state.versions.length + 1}`,
           annotations: cmd.includes("--tag") && tag ? { "workers/tag": tag } : {},
+          // What cf deploy binds (worker/config.ts), as the version reports it.
+          bindings: [
+            { type: "durable_object_namespace", name: "LIBRARY", class_name: "Library" },
+            { type: "d1", name: "DB", id: cloud.state.dbId },
+            { type: "r2_bucket", name: "BLOBS", bucket_name: `${name}-blobs` },
+          ],
         });
         if (!cloud.state.workers.some((w) => w.name === name)) {
           cloud.state.workers.push({
@@ -493,6 +568,10 @@ function harness(o: Options = {}) {
       if (o.subdomain === undefined) return null;
       return async (method, path, body) => {
         cfCalls.push(["(api)", method, path]);
+        if (method === "GET" && path.startsWith("/workers/domains?hostname=")) {
+          const host = decodeURIComponent(path.split("=")[1] ?? "");
+          return (o.domains ?? []).filter((x) => x.hostname === host);
+        }
         if (path !== "/workers/subdomain") throw new Error(`unexpected api ${method} ${path}`);
         if (method === "PUT") {
           tokenSub = (body as { subdomain: string }).subdomain;
@@ -796,6 +875,7 @@ describe("setup: one command, one deploy, then sign in", () => {
       "create d1 acme-docs-accounts",
       "migrate",
       "create bucket acme-docs-blobs",
+      "mark bucket acme-docs-blobs",
       "create queue acme-docs-sweep",
       "create queue acme-docs-agent",
       "write INSERT OR IGNORE",
@@ -1184,7 +1264,10 @@ describe("setup: the setup code is the fallback", () => {
       "--worker",
       "acme-docs",
     ]);
-    const code = set[0]?.at(-1) ?? "";
+    // The code goes to cf in a file, never on its command line.
+    expect(set[0]?.at(-1)).toMatch(/^@.*tempra-secret-/);
+    expect(set[0]?.join(" ")).not.toMatch(CODE);
+    const code = h.cloud.state.secretValues.SETUP_CODE ?? "";
     expect(code).toMatch(CODE);
     expect(h.out().split(code)).toHaveLength(2); // printed exactly once
     expect(h.out()).toContain("https://docs.acme.dev/claim");
@@ -1395,6 +1478,188 @@ describe("mail", () => {
   });
 });
 
+/** A Worker's live version as cf reports it: Tempra's bindings, for this database and bucket. */
+const tempraVersion = (d1: string, bucket = "acme-docs-blobs") => ({
+  id: "ver-old",
+  annotations: { "workers/tag": "v0.3.0" },
+  bindings: [
+    { type: "durable_object_namespace", name: "LIBRARY", class_name: "Library" },
+    { type: "d1", name: "DB", id: d1 },
+    { type: "r2_bucket", name: "BLOBS", bucket_name: bucket },
+  ],
+});
+
+/** Someone else's Worker that happens to have the instance's name. */
+const strangerWorker = {
+  name: "acme-docs",
+  subdomain: { enabled: true, url: "https://acme-docs.acme.workers.dev" },
+  version: {
+    id: "ver-x",
+    bindings: [
+      { type: "kv_namespace", name: "OAUTH_KV", namespace_id: "kvx" },
+      { type: "d1", name: "DB", id: "their-d1" },
+    ],
+  },
+};
+
+describe("setup: the instance's names must be its own", () => {
+  test("a Worker of the name that is not Tempra's is a gap, and nothing is made", async () => {
+    const h = harness({ workers: [strangerWorker] });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    const out = h.out();
+    expect(out).toContain("Nothing was changed");
+    expect(out).toContain(
+      "The Worker acme-docs already exists and is not this instance's: it is not a Tempra instance: it binds no Library Durable Object",
+    );
+    expect(out).toContain("bun run setup --worker <another>");
+    expect(changes(h)).toEqual([]);
+    expect(h.runs).toEqual([]);
+  });
+
+  test("a database or bucket of the names that is not Tempra's is a gap; all are listed at once", async () => {
+    const h = harness({
+      foreignDb: true,
+      bucketsExisting: ["acme-docs-blobs"],
+      workers: [strangerWorker],
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    const out = h.out();
+    expect(out).toContain("Fix these first");
+    expect(out).toContain(
+      "The D1 database acme-docs-accounts already exists and is not this instance's: it is not a Tempra database: it has tables Tempra does not make (orders, customers)",
+    );
+    expect(out).toContain(
+      "The R2 bucket acme-docs-blobs already exists and is not this instance's: it does not hold Tempra's marker",
+    );
+    expect(out).toContain("The Worker acme-docs already exists");
+    // Nothing was migrated, written, made or deployed.
+    expect(changes(h)).toEqual([]);
+    expect(calls(h, "d1 migrations")).toEqual([]);
+    expect(h.runs).toEqual([]);
+    expect(
+      (h.cloud.state.db as Database).query("SELECT name FROM sqlite_master").all(),
+    ).toHaveLength(2);
+  });
+
+  test("another Tempra's Worker, bound to another database, is not this instance's", async () => {
+    const h = harness({
+      existingDb: true,
+      workers: [{ ...strangerWorker, version: tempraVersion("someone-elses-d1") }],
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain(
+      "it runs Tempra, but not with this instance's database acme-docs-accounts",
+    );
+    expect(h.runs).toEqual([]);
+  });
+
+  test("a Worker whose bindings cannot be read is a gap that says so", async () => {
+    // A Worker with no version cf can show.
+    const h = harness({ workers: [{ name: "acme-docs" }] });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain(
+      "The Worker acme-docs exists, and whether it is this instance's could not be checked: its bindings could not be read",
+    );
+    expect(h.runs).toEqual([]);
+  });
+
+  test("an instance set up before the marker passes, and its bucket is marked", async () => {
+    const h = harness({
+      existingDb: true,
+      bucketsExisting: ["acme-docs-blobs"],
+      queues: ["acme-docs-sweep", "acme-docs-agent"],
+      workers: [
+        {
+          name: "acme-docs",
+          subdomain: { enabled: false, url: "https://acme-docs.acme.workers.dev" },
+          version: tempraVersion("old-d1"),
+        },
+      ],
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(changes(h).filter((e) => /^create (d1|bucket)/.test(e))).toEqual([]);
+    expect(changes(h)).toContain("mark bucket acme-docs-blobs");
+    expect(h.cloud.state.objects).toEqual([".tempra/instance.json"]);
+  });
+
+  test("an empty database (a setup that stopped before migrating) is taken up", async () => {
+    const h = harness();
+    h.cloud.state.db = new Database(":memory:");
+    h.cloud.state.dbId = "empty-d1";
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(calls(h, "d1 create")).toEqual([]);
+    expect(h.owner()?.email).toBe("owner@example.com");
+  });
+
+  test("run twice, the second run passes the test it made the first time", async () => {
+    const h = harness({ config: { worker: "acme-docs", signin: "email" } });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    const before = h.cloud.events.length;
+    h.logs.length = 0;
+    expect(await main(["setup"], h.ctx)).toBe(0);
+    expect(h.cloud.events.slice(before)).toEqual(["deploy"]);
+  });
+});
+
+describe("setup: the domain must be free", () => {
+  test("another Worker's Custom Domain is a gap (read with an API token)", async () => {
+    const h = harness({
+      subdomain: "acme",
+      domains: [{ hostname: "docs.acme.dev", service: "marketing-site" }],
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain(
+      'docs.acme.dev is already the Custom Domain of the Worker "marketing-site", and deploying acme-docs would take it over.',
+    );
+    expect(h.cfCalls).toContainEqual(["(api)", "GET", "/workers/domains?hostname=docs.acme.dev"]);
+    expect(changes(h)).toEqual([]);
+    expect(h.runs).toEqual([]);
+  });
+
+  test("the instance's own Custom Domain is no gap", async () => {
+    const h = harness({
+      subdomain: "acme",
+      domains: [{ hostname: "docs.acme.dev", service: "acme-docs" }],
+      dns: [{ name: "docs.acme.dev", type: "AAAA", content: "100::" }],
+    });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+  });
+
+  test("DNS records on the hostname are a gap before the instance exists, not after", async () => {
+    const dns: { name: string; type: string; content: string }[] = [
+      { name: "docs.acme.dev", type: "A", content: "192.0.2.1" },
+    ];
+    const h = harness({ dns });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
+    expect(h.out()).toContain(
+      "docs.acme.dev already has DNS records (A 192.0.2.1): another Worker or site serves it, and deploying acme-docs would replace them.",
+    );
+    expect(calls(h, "dns records list")[0]).toEqual([
+      "dns",
+      "records",
+      "list",
+      "-z",
+      "zone-acme.dev",
+      "--name",
+      "docs.acme.dev",
+    ]);
+    expect(h.runs).toEqual([]);
+
+    // Set up on a free hostname, the Worker's own record then is no gap.
+    dns.length = 0;
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    dns.push({ name: "docs.acme.dev", type: "AAAA", content: "100::" });
+    h.logs.length = 0;
+    expect(await main(["setup"], h.ctx)).toBe(0);
+  });
+
+  test("on workers.dev nothing of the domain is read", async () => {
+    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: "acme" });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(calls(h, "dns")).toEqual([]);
+  });
+});
+
 describe("status", () => {
   test("not deployed: says so and how, and changes nothing", async () => {
     const h = harness();
@@ -1552,11 +1817,84 @@ describe("destroy", () => {
   });
 });
 
+describe("destroy: only what is the instance's", () => {
+  test("a Worker, database and bucket of the names that are not Tempra's are left, and said why", async () => {
+    const h = harness({
+      answers: null,
+      foreignDb: true,
+      bucketsExisting: ["acme-docs-blobs"],
+      queues: ["acme-docs-sweep"],
+      kv: [{ id: "kvx", title: "acme-docs-oauth-kv" }],
+      workers: [strangerWorker],
+    });
+    expect(await main(["destroy", "--dry-run"], h.ctx)).toBe(0);
+    const out = h.out();
+    expect(out).toContain("Nothing of acme-docs to delete.");
+    expect(out).toContain("Not deleted, because they are not this instance's:");
+    for (const line of [
+      "the Worker acme-docs: it is not a Tempra instance: it binds no Library Durable Object",
+      "the D1 database acme-docs-accounts: it is not a Tempra database",
+      "the R2 bucket acme-docs-blobs: it does not hold Tempra's marker",
+      "the Queue acme-docs-sweep: found by its name only",
+      "the KV namespace acme-docs-oauth-kv: found by its name only",
+    ]) {
+      expect(out).toContain(line);
+    }
+
+    h.logs.length = 0;
+    expect(await main(["destroy", "--yes", "acme-docs"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("Nothing was deleted.");
+    expect(h.cloud.events).toEqual([]);
+    expect(h.cfCalls.filter((c) => c.includes("delete"))).toEqual([]);
+  });
+
+  test("a Queue another Worker consumes is left; the rest of the instance goes", async () => {
+    const h = harness({ answers: null, kv: [{ id: "kv1", title: "acme-docs-oauth-kv" }] });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    h.cloud.state.consumers.push(
+      { consumer_id: "c1", queue_id: "q-acme-docs-sweep", script: "acme-docs" },
+      { consumer_id: "c2", queue_id: "q-acme-docs-agent", script: "billing" },
+    );
+    h.logs.length = 0;
+    h.cloud.events.length = 0;
+    expect(await main(["destroy", "--yes", "acme-docs"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("the Queue acme-docs-agent: the Worker billing consumes it");
+    expect(h.out()).toContain("what is not this instance's was left");
+    expect(h.cloud.events).toContain("delete worker acme-docs");
+    expect(h.cloud.events).toContain("delete d1 new-d1");
+    expect(h.cloud.events).toContain("delete bucket acme-docs-blobs");
+    expect(h.cloud.events).toContain("delete queue q-acme-docs-sweep");
+    expect(h.cloud.state.queues).toEqual(["acme-docs-agent"]);
+  });
+
+  test("an instance from before the marker: its bucket is known by the Worker's binding, and marked first", async () => {
+    const h = harness({
+      answers: null,
+      existingDb: true,
+      bucketsExisting: ["acme-docs-blobs"],
+      workers: [
+        {
+          name: "acme-docs",
+          subdomain: { enabled: true, url: "https://acme-docs.acme.workers.dev" },
+          version: tempraVersion("old-d1"),
+        },
+      ],
+    });
+    expect(await main(["destroy", "--yes", "acme-docs"], h.ctx)).toBe(0);
+    expect(h.cloud.events[0]).toBe("mark bucket acme-docs-blobs");
+    expect(h.cloud.events).toContain("delete worker acme-docs");
+    expect(h.cloud.events).toContain("delete d1 old-d1");
+    expect(h.cloud.events).toContain("delete bucket acme-docs-blobs");
+    expect(h.out()).toContain("acme-docs is gone from Cloudflare.");
+  });
+});
+
 describe("secrets", () => {
   test("set takes the value from the environment and never repeats it on failure", async () => {
     const h = harness({ env: { ANTHROPIC_API_KEY: "sk-secret-value" } });
     expect(await main(["secrets", "set", "ANTHROPIC_API_KEY"], h.ctx)).toBe(0);
-    expect(calls(h, "workers secrets update")[0]).toEqual([
+    const set = calls(h, "workers secrets update")[0] ?? [];
+    expect(set.slice(0, 9)).toEqual([
       "workers",
       "secrets",
       "update",
@@ -1566,8 +1904,15 @@ describe("secrets", () => {
       "--type",
       "secret_text",
       "--text",
-      "sk-secret-value",
     ]);
+    // The value reaches cf in a file only this user reads, gone once cf is done; never in argv.
+    const file = (set[9] ?? "").slice(1);
+    expect(set[9]).toStartWith("@");
+    expect(set.join(" ")).not.toContain("sk-secret-value");
+    expect(h.cloud.state.secretValues.ANTHROPIC_API_KEY).toBe("sk-secret-value");
+    if (process.platform !== "win32")
+      expect(h.cloud.state.secretModes.ANTHROPIC_API_KEY).toBe(0o600);
+    expect(existsSync(file)).toBe(false);
     expect(h.out()).not.toContain("sk-secret-value");
 
     const failing = harness({ env: { ANTHROPIC_API_KEY: "sk-secret-value" } });
@@ -1659,11 +2004,12 @@ describe("access setup", () => {
 });
 
 describe("ci", () => {
-  test("the token page asks for what deploy needs and nothing for Access", () => {
-    const url = new URL(tokenUrl("Tempra deploy (acme-docs)", false));
+  test("the token page asks for what deploy needs, on one account, and nothing for Access", () => {
+    const url = new URL(tokenUrl("Tempra deploy (acme-docs)", "acc1"));
     expect(`${url.origin}${url.pathname}`).toBe("https://dash.cloudflare.com/profile/api-tokens");
-    expect(url.searchParams.get("accountId")).toBe("*");
-    expect(url.searchParams.get("zoneId")).toBe("all");
+    expect(url.searchParams.get("accountId")).toBe("acc1");
+    // No domain: no zone, and no zone permission.
+    expect(url.searchParams.has("zoneId")).toBe(false);
     expect(url.searchParams.get("name")).toBe("Tempra deploy (acme-docs)");
     const keys = JSON.parse(url.searchParams.get("permissionGroupKeys") ?? "[]") as {
       key: string;
@@ -1675,13 +2021,54 @@ describe("ci", () => {
       { key: "workers_r2", type: "edit" },
       { key: "d1", type: "edit" },
       { key: "queues", type: "edit" },
-      { key: "account_settings", type: "read" },
-      { key: "user_details", type: "read" },
-      { key: "memberships", type: "read" },
     ]);
-    expect(keys.some((k) => k.key.startsWith("access"))).toBe(false);
+    expect(keys.some((k) => /access|user|membership|account_settings/.test(k.key))).toBe(false);
     expect(deployPermissions(true).map((p) => p.key)).toContain("workers_routes");
     expect(deployPermissions(false).map((p) => p.key)).not.toContain("workers_routes");
+
+    // A domain: Workers Routes on its zone only.
+    const zoned = new URL(tokenUrl("t", "acc1", { id: "zone-acme.dev" }));
+    expect(zoned.searchParams.get("zoneId")).toBe("zone-acme.dev");
+    expect(zoned.searchParams.get("permissionGroupKeys")).toContain("workers_routes");
+    // A domain whose zone was not found: the permission, and the owner picks the zone.
+    const unzoned = new URL(tokenUrl("t", "acc1", null));
+    expect(unzoned.searchParams.has("zoneId")).toBe(false);
+    expect(unzoned.searchParams.get("permissionGroupKeys")).toContain("workers_routes");
+    for (const u of [url, zoned, unzoned]) {
+      expect(u.searchParams.get("accountId")).not.toBe("*");
+      expect(u.searchParams.get("zoneId")).not.toBe("all");
+    }
+  });
+
+  test("the page opened is for the instance's account and zone; one account must be chosen", async () => {
+    const h = harness({ answers: ["cf-token-secret"] });
+    expect(await main(["ci"], h.ctx)).toBe(0);
+    const opened = new URL(h.opened[0] ?? "");
+    expect(opened.searchParams.get("accountId")).toBe("acc1");
+    expect(opened.searchParams.get("zoneId")).toBe("zone-acme.dev");
+
+    const devOnly = harness({
+      answers: ["cf-token-secret"],
+      config: { worker: "acme-docs", signin: "access" },
+    });
+    expect(await main(["ci"], devOnly.ctx)).toBe(0);
+    const plain = new URL(devOnly.opened[0] ?? "");
+    expect(plain.searchParams.has("zoneId")).toBe(false);
+    expect(plain.searchParams.get("permissionGroupKeys")).not.toContain("workers_routes");
+
+    const several = harness({
+      answers: ["cf-token-secret"],
+      whoami: {
+        accounts: [
+          { id: "acc1", name: "Acme" },
+          { id: "acc2", name: "Side project" },
+        ],
+      },
+    });
+    expect(await main(["ci"], several.ctx)).toBe(1);
+    expect(several.out()).toContain("export CLOUDFLARE_ACCOUNT_ID=acc2");
+    expect(several.opened).toEqual([]);
+    expect(several.asked).toEqual([]);
   });
 
   test("reads the token hidden, stores it and the account with gh, and never shows it", async () => {

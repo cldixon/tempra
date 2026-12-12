@@ -19,24 +19,9 @@ import {
   secretNames,
   takeFlags,
 } from "./commands.ts";
+import { markBucket, notOurs, type Ownership, ownership, workerInfo } from "./ownership.ts";
 
 // ------------------------------------------------------------------ what exists
-
-/** The Worker as `cf workers get` answers: its workers.dev URL and when it was deployed. */
-interface WorkerInfo {
-  id?: string;
-  deployed_on?: string | null;
-  subdomain?: { enabled?: boolean; url?: string };
-}
-
-async function workerInfo(ctx: Ctx, name: string): Promise<WorkerInfo | null> {
-  try {
-    const out = JSON.parse(await ctx.cf(["workers", "get", name])) as WorkerInfo | null;
-    return out && typeof out === "object" ? out : null;
-  } catch {
-    return null;
-  }
-}
 
 /** The instance's Queues that exist, by name, with their ids. */
 async function queuesFound(ctx: Ctx, d: Deployment): Promise<{ name: string; id: string }[]> {
@@ -317,8 +302,10 @@ interface Doomed {
 /**
  * Deletes the instance from Cloudflare: its Worker (and with it the libraries' Durable Objects),
  * its Access application and policy, Queues, KV namespace, D1 database and R2 bucket, each found
- * by the name the instance gives it, nothing else. It first prints exactly what it will delete,
- * then asks for the Worker's name typed back; in CI or without a terminal only with `--yes <name>`.
+ * by the name the instance gives it, nothing else. What has the instance's name but is not its own
+ * (ownership.ts: a Worker, database or bucket that fails the test setup applies, a Queue another
+ * Worker consumes) is left, and said with why. It first prints exactly what it will delete, then
+ * asks for the Worker's name typed back; in CI or without a terminal only with `--yes <name>`.
  * `--dry-run` only prints. Safe to run again: it finds what is left.
  */
 export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
@@ -334,12 +321,21 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
   const d = deployment(ctx);
   ctx.log(`Looking for what ${d.name} has in this Cloudflare account`);
   const doomed: Doomed[] = [];
+  const kept: string[] = [];
   const unread: string[] = [];
   const note = (what: string, e: unknown) => unread.push(`${what}: ${cfReason(e)}`);
+  const keep = (x: Ownership) => kept.push(`${x.what}: ${x.why}`);
   const cf = (args: string[]) => ctx.cf(args);
 
-  const worker = await workerInfo(ctx, d.name);
-  if (worker) {
+  const found = await ownership(ctx, d);
+  const foreign = notOurs(found);
+  for (const x of foreign) keep(x);
+  const { worker, d1, r2 } = found;
+  // A Worker of this name that is not the instance's: nothing found by a name alone is taken to
+  // be the instance's either (the KV namespace cf names after any Worker's OAUTH_KV binding).
+  const strangerWorker = worker.exists && worker.ours !== true;
+
+  if (worker.exists && worker.ours === true) {
     doomed.push({
       what: `the Worker ${d.name}, with every library's pages, history and comments (its Durable Objects)`,
       remove: async () => {
@@ -349,7 +345,7 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
       },
     });
   }
-  const host = d.host ?? subdomainHost(worker);
+  const host = d.host ?? subdomainHost(worker.url);
   try {
     const app = await accessAppFound(ctx, d, host);
     if (app) {
@@ -375,6 +371,17 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
   }
   try {
     for (const q of await queuesFound(ctx, d)) {
+      if (strangerWorker) {
+        kept.push(
+          `the Queue ${q.name}: found by its name only, beside a Worker ${d.name} that is not this instance's`,
+        );
+        continue;
+      }
+      const others = await consumersOtherThan(ctx, q.id, d.name);
+      if (others.length) {
+        kept.push(`the Queue ${q.name}: the Worker ${others.join(", ")} consumes it`);
+        continue;
+      }
       doomed.push({
         what: `the Queue ${q.name}`,
         remove: async () => {
@@ -387,7 +394,11 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
   }
   try {
     const kv = await kvFound(ctx, d);
-    if (kv) {
+    if (kv && strangerWorker && !d.kv) {
+      kept.push(
+        `the KV namespace ${kv.title}: found by its name only, beside a Worker ${d.name} that is not this instance's`,
+      );
+    } else if (kv) {
       doomed.push({
         what: `the KV namespace ${kv.title} (OAuth's clients and grants)`,
         remove: async () => {
@@ -398,39 +409,45 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
   } catch (e) {
     note("KV", e);
   }
-  try {
-    const id = await d1Id(d.d1.name, ctx.cf);
-    if (id) {
-      doomed.push({
-        what: `the D1 database ${d.d1.name} (accounts, invitations, tokens)`,
-        remove: async () => {
-          await cf(["d1", "delete", id, "--force"]);
-        },
-      });
-    }
-  } catch (e) {
-    note("D1", e);
+  if (d1.exists && d1.ours === true && d1.id) {
+    const id = d1.id;
+    doomed.push({
+      what: `the D1 database ${d.d1.name} (accounts, invitations, tokens)`,
+      remove: async () => {
+        await cf(["d1", "delete", id, "--force"]);
+      },
+    });
   }
-  try {
-    if ((await buckets(ctx.cf)).includes(d.r2)) {
-      doomed.push({
-        what: `the R2 bucket ${d.r2}, emptied first (attachments and exports)`,
-        remove: () => emptyAndDeleteBucket(ctx, d.r2),
-      });
+  if (!r2) {
+    try {
+      await buckets(ctx.cf);
+    } catch (e) {
+      note("R2", e);
     }
-  } catch (e) {
-    note("R2", e);
+  } else if (r2.exists && r2.ours === true) {
+    doomed.push({
+      what: `the R2 bucket ${d.r2}, emptied first (attachments and exports)`,
+      remove: () => emptyAndDeleteBucket(ctx, d.r2),
+    });
   }
 
   if (unread.length) {
     ctx.log(`Could not look at:\n${unread.map((u) => `  - ${u}`).join("\n")}`);
   }
+  const keptNote = kept.length
+    ? `\nNot deleted, because ${kept.length === 1 ? "it is" : "they are"} not this instance's:\n${kept.map((k) => `  - ${k}`).join("\n")}\nIf the Worker's name is wrong in tempra.config.json, correct it; if ${kept.length === 1 ? "this is" : "these are"} the instance's after all, delete ${kept.length === 1 ? "it" : "them"} in the dashboard.`
+    : "";
   if (!doomed.length) {
-    ctx.log(`Nothing of ${d.name} is left in this account.`);
+    ctx.log(
+      kept.length
+        ? `Nothing of ${d.name} to delete.${keptNote}`
+        : `Nothing of ${d.name} is left in this account.`,
+    );
+    if (kept.length && !dryRun) throw new CliError(`Nothing was deleted.`);
     return;
   }
   ctx.log(
-    `\nThis deletes, for good:\n${doomed.map((x) => `  - ${x.what}`).join("\n")}\n\nIt keeps: the Zero Trust organization and its one-time PIN login, any sending domain and its DNS records, the zone, and this folder.`,
+    `\nThis deletes, for good:\n${doomed.map((x) => `  - ${x.what}`).join("\n")}\n\nIt keeps: the Zero Trust organization and its one-time PIN login, any sending domain and its DNS records, the zone, and this folder.${keptNote}`,
   );
   if (dryRun) return;
   const typed = named ?? ctx.ask(`\nType the Worker's name, ${d.name}, to delete all of this:`);
@@ -442,6 +459,9 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
   if (typed.trim() !== d.name) {
     throw new CliError(`Nothing was deleted: "${typed.trim()}" is not ${d.name}.`);
   }
+  // A bucket known to be the instance's only by its Worker's binding is marked first, so a run
+  // that stops after the Worker is gone still knows it next time.
+  if (r2?.exists && r2.ours === true && !r2.marked) await markBucket(ctx, d);
   const failed: string[] = [];
   for (const x of doomed) {
     try {
@@ -456,15 +476,29 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
       `Not everything was deleted:\n${failed.map((f) => `  - ${f}`).join("\n")}\nRun \`bun run destroy\` again; it finds what is left.`,
     );
   }
+  if (kept.length) {
+    throw new CliError(
+      `The rest of ${d.name} is gone from Cloudflare; what is not this instance's was left, as listed above.`,
+    );
+  }
   ctx.log(
     `\n${d.name} is gone from Cloudflare. tempra.config.json and this folder are yours to delete.`,
   );
 }
 
 /** The workers.dev host from a Worker's URL, or null. */
-function subdomainHost(w: WorkerInfo | null): string | null {
-  const url = w?.subdomain?.url;
+function subdomainHost(url: string | undefined): string | null {
   return url ? new URL(url).host : null;
+}
+
+/** The Workers other than `worker` that consume a Queue. */
+async function consumersOtherThan(ctx: Ctx, queueId: string, worker: string): Promise<string[]> {
+  const consumers = JSON.parse(
+    await ctx.cf(["queues", "consumers", "list", "--queue-id", queueId]),
+  ) as { script?: string; script_name?: string }[];
+  return (Array.isArray(consumers) ? consumers : [])
+    .map((c) => c.script ?? c.script_name ?? "")
+    .filter((s) => s && s !== worker);
 }
 
 /** Removes this Worker as a consumer of every Queue it consumes. */

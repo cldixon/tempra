@@ -96,6 +96,34 @@ describe("scaffold", () => {
     expect(DEPLOY_WORKFLOW).toContain("no Access permissions");
   });
 
+  test("the deploy workflow gives the secrets to the deploy step only, and pins its actions", () => {
+    type Step = { name?: string; uses?: string; run?: string; env?: Record<string, string> };
+    const wf = Bun.YAML.parse(DEPLOY_WORKFLOW) as {
+      env?: Record<string, string>;
+      jobs: { deploy: { env?: Record<string, string>; steps: Step[] } };
+    };
+    const job = wf.jobs.deploy;
+    const secretRef = /secrets\.CLOUDFLARE_(API_TOKEN|ACCOUNT_ID)\s*}}/;
+    // Neither the workflow nor the job holds a secret's value; only whether the token is set.
+    expect(JSON.stringify(wf.env ?? {})).not.toMatch(secretRef);
+    expect(JSON.stringify(job.env ?? {})).not.toMatch(secretRef);
+    const expr = (e: string) => `\${{ ${e} }}`;
+    expect(job.env?.HAS_TOKEN).toBe(expr("secrets.CLOUDFLARE_API_TOKEN != ''"));
+    const holding = job.steps.filter((s) => secretRef.test(JSON.stringify(s.env ?? {})));
+    expect(holding.map((s) => s.name)).toEqual(["Deploy"]);
+    expect(holding[0]?.env?.CLOUDFLARE_API_TOKEN).toBe(expr("secrets.CLOUDFLARE_API_TOKEN"));
+    expect(holding[0]?.run).toContain("bun run deploy");
+    // bun install (packages' install scripts) runs without them.
+    const install = job.steps.find((s) => s.run?.includes("bun install"));
+    expect(install?.env).toBeUndefined();
+    // Every action is pinned to a full commit, its version in a comment.
+    const uses = job.steps.flatMap((s) => (s.uses ? [s.uses] : []));
+    expect(uses).toHaveLength(2);
+    for (const u of uses) expect(u).toMatch(/^[\w-]+\/[\w-]+@[0-9a-f]{40}$/);
+    expect(DEPLOY_WORKFLOW).toMatch(/actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+/);
+    expect(DEPLOY_WORKFLOW).toMatch(/oven-sh\/setup-bun@[0-9a-f]{40} # v\d+\.\d+\.\d+/);
+  });
+
   test("the README tells the one-command flow, and nothing of access sync", () => {
     const readme = files("acme-docs", VERSIONS)["README.md"] ?? "";
     expect(readme).toContain("bun run setup");
