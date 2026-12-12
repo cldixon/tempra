@@ -1,4 +1,4 @@
-/** A test signer standing in for Cloudflare Access (TEMPRA-246; as admin/test/jwt.ts): an RS256 keypair and tokens made with it. */
+/** A test signer standing in for Cloudflare Access (TEMPRA-246): an RS256 keypair and tokens made with it. */
 
 const b64url = (bytes: Uint8Array | string) =>
   Buffer.from(typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes)

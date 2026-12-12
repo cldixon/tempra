@@ -8,8 +8,7 @@
     "worker/render",
     "design",
     "editor",
-    "app",
-    "admin"
+    "app"
   ],
   "scripts": {
     "postinstall": "bun run --filter @tempra/app build",

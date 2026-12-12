@@ -50,8 +50,6 @@ sees only their own libraries, tokens and connected apps.
 3. Who may sign up is `SIGNUP` in the config: `invite` (the default; only invited emails and
    existing accounts get links, everyone else joins a waitlist), `closed` or `open`. Invite
    yourself: `bun run admin invite --email you@example.com --remote` (from `worker/`).
-4. Optionally, set `OPERATOR_EMAIL` for the daily digest:
-   `bunx cf workers secrets update OPERATOR_EMAIL --worker <worker name> --type secret_text --text you@example.com`.
 
 ### 3. Create a library and connect an agent
 
@@ -189,13 +187,9 @@ teaches the workflow to agents that load skills.
   minute per account and 600 requests a minute each (`429`). Usage is metered to the Analytics Engine
   dataset `tempra_usage` (staging's to `tempra_usage_staging`, previews' to `tempra_usage_preview`).
 - **Daily sweep.** At 04:30 UTC a cron asks every library which attachment files it uses and deletes
-  files no library has used for 31 days (longer than the restore window). It emails `OPERATOR_EMAIL` a
-  digest when an export is stale, maintenance is overdue, a library is over 80% full, or the sweep was
-  skipped.
-- **Email.** Sign-in links, email changes and the digest go through Cloudflare Email Service, from
+  files no library has used for 31 days (longer than the restore window), and logs what it did.
+- **Email.** Sign-in links and email changes go through Cloudflare Email Service, from
   `mailFrom` in `cloudflare.config.ts` (a domain onboarded for Email Sending; empty means no mailer).
-  The digest address is the `OPERATOR_EMAIL` secret:
-  `bunx cf workers secrets update OPERATOR_EMAIL --worker <worker name> --type secret_text --text <email>`.
 - **Staging.** `bun run deploy --mode staging` deploys the staging Worker with its own D1, R2 and KV
   (`STAGING` in `cloudflare.config.ts`).
 - **Who may sign up.** `bun run admin invite --email <email>`, `uninvite`, and `waitlist` (invites

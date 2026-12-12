@@ -39,7 +39,6 @@ const PRODUCTION: TempraSettings = {
   // The contact address on the landing page's Terms and Privacy.
   inboundMail: { zone: "tempra.dev", routes: [{ address: "hello@tempra.dev", to: "operator" }] },
   edgeRules: { zone: "tempra.dev" },
-  admin: { name: "tempra-admin", host: "admin.tempra.dev" },
   usage: "tempra_usage",
   // Production's namespaces since TEMPRA-76; an instance's are derived from its Worker's name.
   limiters: { write: "1001", request: "1002", session: "1003" },
@@ -64,7 +63,6 @@ const STAGING: TempraSettings = {
   },
   mailFrom: "noreply@mail.tempra.dev",
   // One level under the zone, so the zone's certificate covers it.
-  admin: { name: "tempra-admin-staging", host: "admin-staging.tempra.dev" },
   // Staging's traffic and counters stay out of production's (TEMPRA-76). Datasets are created on
   // first write and namespaces are only ids, so neither needs a resource made.
   usage: "tempra_usage_staging",
@@ -126,7 +124,7 @@ function settingsFor(mode: string | undefined): TempraSettings {
 
 /**
  * The deployment a mode names, resolved: production for none (local dev, types, dry runs) and for
- * "production". render/cloudflare.config.ts and admin/ read it too.
+ * "production". render/cloudflare.config.ts reads it too.
  */
 export function deploymentFor(mode: string | undefined): Deployment {
   return resolveDeployment(settingsFor(mode));

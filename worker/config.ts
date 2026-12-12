@@ -84,8 +84,6 @@ export interface TempraSettings extends TempraFile {
   mailFrom?: string;
   inboundMail?: { zone: string; routes: { address: string; to: "operator" }[] };
   edgeRules?: { zone: string };
-  /** The operator's portal. */
-  admin?: { name: string; host: string };
   /** Analytics Engine dataset for metering; `<worker>_usage` unless set. */
   usage?: string;
   /** Rate-limit namespace ids; derived from the Worker's name unless set (`limiterNamespaces`). */
@@ -96,7 +94,7 @@ export interface TempraSettings extends TempraFile {
 
 /**
  * A deployment with every name resolved: what scripts read (scripts/cf.ts, costs.ts, admin.ts),
- * render/ and admin/ read, and what `workerConfig` builds the Worker from.
+ * render/ reads, and what `workerConfig` builds the Worker from.
  */
 export interface Deployment {
   name: string;
@@ -127,7 +125,6 @@ export interface Deployment {
   usage: string;
   limiters: { write: string; request: string; session: string };
   cron?: false;
-  admin?: { name: string; host: string };
 }
 
 /**
@@ -136,7 +133,7 @@ export interface Deployment {
  */
 export const SESSION_REQUESTS_PER_MINUTE = 2400;
 
-/** Compatibility settings the app's Workers share (render/ and admin/ too). */
+/** Compatibility settings the app's Workers share (render/ too). */
 export const COMPATIBILITY = {
   compatibilityDate: "2026-09-01",
   // global_fetch_strictly_public: outbound fetch cannot reach private addresses; required for
@@ -237,7 +234,6 @@ export function resolveDeployment(s: TempraSettings): Deployment {
     usage: s.usage ?? datasetName(w),
     limiters: s.limiters ?? limiterNamespaces(w),
     ...(s.cron === false && { cron: false as const }),
-    ...(s.admin && { admin: s.admin }),
   };
 }
 
@@ -311,8 +307,6 @@ export function workerConfig(
     exports: {
       Library: workerExports.durableObject({ storage: "sqlite" }),
       AccountFeeds: workerExports.durableObject({ storage: "sqlite" }),
-      // The operator's portal's RPC entrypoint (TEMPRA-278), bound by admin/ as OPERATOR.
-      Operator: workerExports.worker(),
     },
 
     env: {
@@ -377,7 +371,6 @@ export function workerConfig(
       // Metering: one data point per request, write and email (v2 spec: Metering).
       USAGE: bindings.analyticsEngineDataset({ name: d.usage }),
 
-      // The daily digest goes to OPERATOR_EMAIL, a secret (typed in src/env.d.ts); unset sends none.
       MAIL_FROM: bindings.text(d.mailFrom ?? ""),
       // Links in mail sent from the crons, which have no request to take an origin from. On
       // workers.dev it is unknown here (the subdomain is the account's): "" for none.
@@ -388,8 +381,6 @@ export function workerConfig(
       // OAuth with browsers' page loads sent on, and hosts that only redirect.
       ALIAS_HOSTS: bindings.text(local ? "" : (d.aliases ?? []).join(",")),
       REDIRECT_HOSTS: bindings.text(local ? "" : (d.redirects ?? []).join(",")),
-      // The operator's portal (TEMPRA-278), where /waitlist sends the operator; "" for none.
-      ADMIN_ORIGIN: bindings.text(local || !d.admin ? "" : `https://${d.admin.host}`),
       ...(d.mailFrom
         ? { EMAIL: bindings.sendEmail({ allowedSenderAddresses: [d.mailFrom] }) }
         : {}),
@@ -399,7 +390,7 @@ export function workerConfig(
       // answers "render unavailable" without it.
       ...(local ? {} : { RENDER: bindings.worker({ worker: d.render, exportName: "Renderer" }) }),
 
-      // Secrets (typed in src/env.d.ts): OPERATOR_EMAIL, ANTHROPIC_API_KEY (the managed agent's
+      // Secrets (typed in src/env.d.ts): SETUP_CODE, ANTHROPIC_API_KEY (the managed agent's
       // model, TEMPRA-222). For local dev, copy .dev.vars.sample to .dev.vars.
     },
   };
@@ -435,7 +426,7 @@ function processEnv(): Record<string, string | undefined> {
 }
 
 /**
- * node:fs and node:path, reached by hand: admin/ and render/ typecheck this file through
+ * node:fs and node:path, reached by hand: render/ typechecks this file through
  * cloudflare.config.ts with no Node types, and cf and bun both run it under a runtime that has
  * `process.getBuiltinModule`.
  */

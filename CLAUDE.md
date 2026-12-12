@@ -53,7 +53,6 @@ worker/render/   @tempra/render: the diagram render Worker (its own cloudflare.c
 app/             @tempra/app: the Svelte 5 SPA; build.ts writes dist/public/, the Worker's static assets
 design/          @tempra/design: tokens, CSS, fonts and the Svelte components; dist/ is generated and committed
 editor/          @tempra/editor: the stored document tree, its text, anchors, links, diff; DOM-free, no editor
-admin/           @tempra/admin: the operator's portal (going away with the hosted service)
 site/            The landing page (Astro), its own project
 skills/tempra/SKILL.md  The agent skill for working in a library over MCP
 fixtures/        Google's four sample OKF bundles, vendored unchanged; do not edit
@@ -82,4 +81,4 @@ fixtures/        Google's four sample OKF bundles, vendored unchanged; do not ed
 - Local dev uses `DEV_SIGNIN=1` from `worker/.dev.vars`: sign-in links show on the page for localhost, and mail goes to `/_dev/mail`.
 
 ## CI
-`.github/workflows/ci.yml` runs on PRs and pushes to `main`: `bun run check`, `bun run gate`, and a standalone build of `worker/` with `design/`, `editor/` and `app/`. All three must pass before merging. Deploy jobs (previews, staging, production, the portal) each run only while their repository variable is `on`; `develop/environments.md` has the pipeline.
+`.github/workflows/ci.yml` runs on PRs and pushes to `main`: `bun run check`, `bun run gate`, and a standalone build of `worker/` with `design/`, `editor/` and `app/`. All three must pass before merging. Deploy jobs (previews, staging, production) each run only while their repository variable is `on`; `develop/environments.md` has the pipeline.
