@@ -63,7 +63,9 @@ const doc = (title: string, body: string) =>
 
 describe("MCP server", () => {
   test("tiers: tool lists depend on the token", async () => {
-    const { app } = setup();
+    const { app, deps } = setup();
+    // With the render Worker; without it there is no `render` (its own tests, below).
+    deps.renderDiagram = async () => ({ svg: "<svg/>" });
     const names = async (token: string) =>
       (await (await connect(app, token)).client.listTools()).tools.map((t) => t.name).sort();
     const tier1 = [
@@ -1188,12 +1190,12 @@ describe("MCP server", () => {
             `Diagram · mermaid, flowchart · light\nDrawn, but the PNG could not be made (PNG not drawn: Browser Rendering is not enabled); the SVG follows as text (${svg.length} B).\n${svg}`,
           );
 
+          // Without the render Worker the tool is not offered at all.
           s.deps.renderDiagram = undefined;
-          const off = await render(client, { source: FLOW });
-          expect(off.isError).toBe(true);
-          expect((off.content[0] as Text).text).toContain(
-            "Not drawn: the render service is unavailable.",
-          );
+          const off = await connect(s.app);
+          const tools = (await off.client.listTools()).tools.map((t) => t.name);
+          expect(tools).not.toContain("render");
+          expect(tools).toContain("read");
         });
 
         test("renders are capped per account", async () => {

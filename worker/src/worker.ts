@@ -173,6 +173,7 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
             if (e instanceof StoreError) return Response.json(e.toJSON(), { status: e.status });
             throw e;
           }
+          const renderDiagram = d.renderDiagram;
           // What the tool call cost its library's object, metered under its name (TEMPRA-228).
           const { value: res, cost } = await withCosts(() =>
             handleMcp(request, {
@@ -187,11 +188,11 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
               images: d.images ?? imagesService({ blobs: d.blobs }),
               meter: (e) => d.meter?.({ ...e, account: who.account }),
               fetch: d.fetch,
-              // The render tool and read's diagrams (TEMPRA-166), counted per account.
-              render: (req, library) =>
-                d.renderDiagram
-                  ? d.renderDiagram(req, { account: who.account, library })
-                  : Promise.resolve({ error: { message: RENDER_UNAVAILABLE, line: 0, column: 0 } }),
+              // The render tool and read's diagrams (TEMPRA-166), counted per account. Without
+              // the render Worker there is no renderer, and the server offers no `render`.
+              ...(renderDiagram && {
+                render: (req, library) => renderDiagram(req, { account: who.account, library }),
+              }),
               poster: (req, library) =>
                 d.posterFrame
                   ? d.posterFrame(req, { account: who.account, library })

@@ -244,9 +244,11 @@ const depsFor = (env: Env): Deps => {
     managed: managedDeps(env),
     rateLimit: rateLimiter(env),
     meter,
-    // Not bound in local dev, nor without `render: true` (cloudflare.config.ts): every render
-    // answers "render unavailable".
-    renderDiagram: serviceRenderer(optional(env).RENDER as RenderService | undefined, meter),
+    // Not bound in local dev, nor without `render: true` (cloudflare.config.ts): then there is
+    // no renderer, and MCP offers no `render`.
+    renderDiagram: optional(env).RENDER
+      ? serviceRenderer(optional(env).RENDER as RenderService, meter)
+      : undefined,
     posterFrame: servicePoster(optional(env).RENDER as RenderService | undefined, meter),
     // Each blob put is recorded in D1 first, so the sweep never lists the bucket (TEMPRA-81).
     blobs: recordingBlobStore(r2BlobStore(env.BLOBS), d1BlobRefs(db)),
