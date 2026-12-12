@@ -1,25 +1,15 @@
-/** What every page of the site shares: where the app is, the name, and who to write to. */
-
-/**
- * The app, where people join and sign in (one way in, Join now): the same host since TEMPRA-276 (the app's
- * Worker serves tempra.dev and shows this site at `/` to people signed out), so links are paths.
- */
-export const APP = "";
+/** What every page of the site shares: the name, where the code is, and the one command. */
 
 export const SITE_NAME = "Tempra";
 
-/**
- * Where people write about their account, their data or these terms. TODO(owner): confirm this
- * mailbox receives mail before the site ships (TEMPRA-126).
- */
-export const CONTACT = "hello@tempra.dev";
+/** The repository: the code, the licence (MIT) and where to report a problem. */
+export const REPO = "https://github.com/cldixon/tempra";
+
+/** The one command that makes an instance (create-tempra; the README's "Deploy your own"). */
+export const CREATE = "bun create tempra my-tempra";
 
 /** The pages a search engine should know, as the sitemap lists them (no trailing slash). */
-export const PAGES = ["/", "/terms", "/privacy"] as const;
+export const PAGES = ["/", "/docs"] as const;
 
-/** When Terms and Privacy last changed, shown at the top of each. */
-export const LEGAL_UPDATED = { iso: "2026-11-03", text: "3 November 2026" } as const;
-
-/** What deleting does, word for word the same on Terms and Privacy. */
-export const DELETION =
-  "Deleting a library or your account removes it at once. Backups and attached files can last up to 31 more days, then they are gone. We keep a hash of a deleted account's email address to handle abuse.";
+/** When the docs last changed, shown in their byline. */
+export const DOCS_UPDATED = { iso: "2026-12-12", text: "12 December 2026" } as const;
