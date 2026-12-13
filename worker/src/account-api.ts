@@ -3,7 +3,6 @@ import type { Context, Hono } from "hono";
 import { checkName, checkTheme, themeOf, type User } from "./accounts";
 import type { Deps } from "./app";
 import { deleteAccount } from "./lifecycle";
-import { LIMITS } from "./limits";
 import { renderMail } from "./mail-template";
 import {
   clearedSessionCookie,
@@ -70,7 +69,6 @@ export function registerAccountApi(
       theme: themeOf(user.theme),
       sessions: sessions.map((s) => ({ ...s, current: s.id === current })),
       usage,
-      limits: LIMITS,
       // Whether this instance sends mail (TEMPRA-245: mail is opt-in), so the page promises
       // only what will arrive; and whether this is the instance's owner, whose account stays.
       mail: mailOn(d),

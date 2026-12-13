@@ -366,7 +366,7 @@ export interface PruneResult {
 /**
  * The account D1's daily prune (TEMPRA-79): expired sessions (idle_expires is never later than
  * expires, so it covers both limits), sign-in links older than a day, and invitations declined,
- * revoked or expired a month ago. Accepted invitations, deleted_accounts, handle_holds, invites
+ * revoked or expired a month ago. Accepted invitations, handle_holds, invites
  * and the waitlist (unused since TEMPRA-244, left as it was) are kept: guards and records.
  */
 export async function pruneAccounts(db: D1Database, now: Date): Promise<PruneResult> {

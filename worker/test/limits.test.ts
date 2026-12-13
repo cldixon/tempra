@@ -33,8 +33,8 @@ describe("limits (v2 spec: Limits, abuse and metering)", () => {
     expect(rest.status).toBe(403);
     expect(((await rest.json()) as { code: string }).code).toBe("library_limit");
 
-    // The account page shows both; the caps are the instance's constants (TEMPRA-244).
-    const account = (await (await s.app.request("/api/v1/account")).json()) as {
+    // The account page shows both, from the instance's limits in force.
+    const account = (await (await s.app.request("/api/v1/account/limits")).json()) as {
       usage: { libraries: number };
       limits: { libraries: number };
     };

@@ -1306,9 +1306,6 @@ export function d1Accounts(db: D1Database): Accounts {
         db
           .prepare("INSERT OR REPLACE INTO handle_holds (handle, user, released) VALUES (?, ?, ?)")
           .bind(user.handle, user.id, new Date().toISOString()),
-        db
-          .prepare("INSERT INTO deleted_accounts (email_hash, deleted) VALUES (?, ?)")
-          .bind(sha256Hex(user.email), new Date().toISOString()),
       ]);
     },
   };

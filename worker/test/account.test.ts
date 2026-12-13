@@ -440,9 +440,8 @@ describe("deleting (v2 spec: A2)", () => {
     expect(s.db.query("SELECT COUNT(*) AS n FROM users WHERE id = 'user_1'").get()).toEqual({
       n: 0,
     });
-    expect(s.db.query("SELECT email_hash FROM deleted_accounts").all()).toEqual([
-      { email_hash: sha256Hex("owner@example.com") },
-    ]);
+    // Nothing of the deleted account's email is kept, not even its hash.
+    expect(s.db.query("SELECT email_hash FROM deleted_accounts").all()).toEqual([]);
     expect((await s.app.request("/", { redirect: "manual" })).status).toBe(302);
     // The stranger's account is untouched.
     expect((await stranger.app.request("/stranger/demo/")).status).toBe(200);
