@@ -118,14 +118,15 @@ export interface Images {
   ): Promise<ScaledImage | null>;
   /**
    * The image as a model should get it: scaled to MODEL_EDGE within MODEL_BYTES; without the
-   * binding, the original when it is within MODEL_BYTES, else `tooLarge`.
+   * binding (TEMPRA-245), the original when it is within IMAGE_BYTES_PER_CALL, else `tooLarge`;
+   * with it but refused, the original within MODEL_BYTES.
    */
   forModel(blob: { hash: string; size: number; media: string | null }): Promise<ModelImage>;
   /**
    * Bytes that are not a stored blob (a drawn diagram's PNG, TEMPRA-166) as a model should get
    * them: as they are when the long edge is within MODEL_EDGE and the bytes within MODEL_BYTES,
    * else scaled down the same ladder as `forModel` (not cached: the render Worker caches the
-   * PNG); without the binding, as they are when within MODEL_BYTES, else `tooLarge`.
+   * PNG); without the binding, as they are when within IMAGE_BYTES_PER_CALL, else `tooLarge`.
    */
   fitForModel(bytes: Uint8Array, media: string): Promise<ModelImage>;
   /**
@@ -184,6 +185,13 @@ export function imagesService(d: {
     }
   };
 
+  /**
+   * The most bytes of an original a model is sent unscaled: with no Images binding, anything one
+   * call can carry (an instance without Images still shows agents its images, TEMPRA-245); where
+   * Images is bound but refused, the model's own cap.
+   */
+  const unscaledCap = () => (d.transformer ? MODEL_BYTES : IMAGE_BYTES_PER_CALL);
+
   return {
     scaled,
     async transform(bytes, t, format) {
@@ -208,7 +216,7 @@ export function imagesService(d: {
         if (s.bytes.byteLength <= MODEL_BYTES) return { ...s, scaled: true };
       }
       if (last) return { ...last, scaled: true };
-      if (bytes.byteLength > MODEL_BYTES) return { tooLarge: true, size: bytes.byteLength };
+      if (bytes.byteLength > unscaledCap()) return { tooLarge: true, size: bytes.byteLength };
       return { bytes, media, scaled: false };
     },
     async forModel(blob) {
@@ -220,7 +228,7 @@ export function imagesService(d: {
         if (s.bytes.byteLength <= MODEL_BYTES) return { ...s, scaled: true };
       }
       if (last) return { ...last, scaled: true };
-      if (blob.size > MODEL_BYTES) return { tooLarge: true, size: blob.size };
+      if (blob.size > unscaledCap()) return { tooLarge: true, size: blob.size };
       const obj = await d.blobs.get(blob.hash);
       if (!obj) return { missing: true };
       return {

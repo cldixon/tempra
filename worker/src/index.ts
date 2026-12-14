@@ -1,4 +1,3 @@
-import { WorkerEntrypoint } from "cloudflare:workers";
 import type { AccountFeeds } from "./account-feeds";
 import { d1Accounts } from "./accounts";
 import type { Deps } from "./app";
@@ -6,11 +5,9 @@ import { d1Authenticate } from "./auth";
 import { AuthCache, invalidatingAccounts } from "./authcache";
 import { d1BlobRefs } from "./blobrefs";
 import { makeClient, r2BlobStore, recordingBlobStore } from "./client";
-import { agentSpendThisMonth } from "./costs";
 import { routedDb, withD1Session } from "./d1session";
 import { type Caller, callerOf, FEED_SOCKETS_PER_ACCOUNT } from "./feed";
 import { deleteVariants, imagesService, r2VariantCache } from "./images";
-import type { SiteService } from "./legal";
 import { type Library, refuseFeed } from "./library";
 import { healthDigest } from "./library-health";
 import { d1SentLog, handleMailMessage, type MailJob, type Outbox, queueOutbox } from "./mail-queue";
@@ -23,14 +20,13 @@ import { fakeModel } from "./managed/fake";
 import type { ModelClient } from "./managed/turn";
 import { d1Notifications } from "./notify";
 import { devMailer, flushMail } from "./notify-mail";
-import { operatorOps } from "./operator";
-import { counterName, Quota, quotaBackend, quotaGuarded } from "./quota";
+import { optional, warnOnce } from "./parts";
+import { queueKind } from "./queue-kind";
 import { listRestores, RESTORE_ID, restoresPrefix } from "./recovery";
 import { type RenderService, servicePoster, serviceRenderer } from "./render";
 import { d1Sessions } from "./session";
 import type { Mailer } from "./signin";
 import {
-  digestText,
   handleSweepMessage,
   isSweepMessage,
   pruneAccounts,
@@ -68,11 +64,14 @@ function mailerFor(env: Env): Mailer | null {
 
 /**
  * Mail nobody waits on goes through MAIL_QUEUE (TEMPRA-89, mail-queue.ts): wherever mail can be
- * sent, and in local dev, where the consumer keeps it in the dev outbox.
+ * sent, and in local dev, where the consumer keeps it in the dev outbox. MAIL_QUEUE is bound only
+ * with EMAIL (TEMPRA-245): without it nothing is queued, and invitations and notifications stay in
+ * the app.
  */
 function mailOutbox(env: Env): Outbox | null {
   if (env.DEV_SIGNIN !== "1" && !mailerFor(env)) return null;
-  const q = env.MAIL_QUEUE as Queue<MailJob>;
+  const q = optional(env).MAIL_QUEUE as Queue<MailJob> | undefined;
+  if (!q) return null;
   return queueOutbox(async (job) => {
     await q.send(job);
   });
@@ -82,22 +81,34 @@ function mailOutbox(env: Env): Outbox | null {
 const mailSender = (env: Env): Mailer | null =>
   env.DEV_SIGNIN === "1" ? devMailer : mailerFor(env);
 
-/** The blob sweep's Queue (TEMPRA-81). */
+/**
+ * The blob sweep's Queue (TEMPRA-81). Required, but a deployment without it logs once and sends
+ * nothing rather than failing the cron (TEMPRA-245): the sweep's state stays in D1 for a later run.
+ */
 function sweepQueue(env: Env): SweepQueue {
-  const q = env.SWEEP_QUEUE as Queue<SweepMessage>;
+  const q = (env as unknown as { SWEEP_QUEUE?: Queue<SweepMessage> }).SWEEP_QUEUE;
+  const missing = () =>
+    warnOnce("SWEEP_QUEUE", "No SWEEP_QUEUE binding: the blob sweep sends nothing.");
   return {
     send: async (m) => {
+      if (!q) return missing();
       await q.send(m);
     },
     sendBatch: async (ms) => {
+      if (!q) return missing();
       if (ms.length) await q.sendBatch(ms.map((body) => ({ body })));
     },
   };
 }
 
-/** The managed agent's Queue and its "replying" presence (TEMPRA-222). */
-function managedDeps(env: Env): ManagedDeps {
-  const q = env.AGENT_QUEUE as Queue<AgentJob>;
+/**
+ * The managed agent's Queue and its "replying" presence (TEMPRA-222): @tempra is on wherever it
+ * has a model (TEMPRA-244: ANTHROPIC_API_KEY set) and its queue (TEMPRA-245), and off,
+ * unmentionable, without either.
+ */
+function managedDeps(env: Env): ManagedDeps | null {
+  const q = optional(env).AGENT_QUEUE as Queue<AgentJob> | undefined;
+  if (!q || !agentModel(env)) return null;
   return {
     enqueue: async (job) => {
       await q.send(job);
@@ -118,31 +129,96 @@ function agentModel(env: Env): ModelClient | null {
 }
 
 /**
+ * The per-minute limits (v2 spec: Limits), by kind; renders share WRITE_LIMITER's 60 a minute
+ * under their own `render:` keys (TEMPRA-166). None bound: no limit at all (TEMPRA-245), so
+ * `rateLimit` is unset; a kind whose limiter is missing is let through. Either is logged once.
+ */
+function rateLimiter(env: Env): Deps["rateLimit"] {
+  const o = optional(env);
+  if (!o.WRITE_LIMITER && !o.REQUEST_LIMITER && !o.SESSION_LIMITER) {
+    warnOnce("limits", "No rate-limit bindings: nothing is limited per minute.");
+    return undefined;
+  }
+  return async (kind, key) => {
+    const [name, limiter] =
+      kind === "write" || kind === "render"
+        ? (["WRITE_LIMITER", o.WRITE_LIMITER] as const)
+        : kind === "session"
+          ? (["SESSION_LIMITER", o.SESSION_LIMITER] as const)
+          : (["REQUEST_LIMITER", o.REQUEST_LIMITER] as const);
+    if (!limiter) {
+      warnOnce(name, `No ${name} binding: those requests are not limited per minute.`);
+      return true;
+    }
+    return (await limiter.limit({ key })).success;
+  };
+}
+
+/** Metering to Analytics Engine; a no-op without USAGE (TEMPRA-245), and it never throws. */
+function meterTo(env: Env): (e: Parameters<typeof usagePoint>[0]) => void {
+  const usage = optional(env).USAGE;
+  return (e) => {
+    if (!usage) return;
+    try {
+      usage.writeDataPoint(usagePoint(e));
+    } catch {}
+  };
+}
+
+/**
  * What authorization read from D1 in this isolate, up to 30 s old (authcache.ts, TEMPRA-84):
  * tokens, sessions and app connections, dropped by the changes this isolate makes.
  */
 const authCache = new AuthCache();
 let authenticate: ReturnType<typeof d1Authenticate> | undefined;
-/** The monthly quotas' tally (TEMPRA-232): one per isolate, so it outlives a request. */
-let quota: Quota | undefined;
+
+/**
+ * /healthz's checks (D1, an R2 list, a Durable Object's ping), run at most once a minute per
+ * isolate: the route is public, and each check costs a query, a billed list or a wake. A failure
+ * is kept for 10 s only, so a recovery shows soon. What failed is logged, never sent.
+ */
+const HEALTH_OK_MS = 60_000;
+const HEALTH_FAILED_MS = 10_000;
+let healthCache: { until: number; checks: Promise<Record<string, string>> } | undefined;
+
+function isolateHealth(env: Env): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (healthCache && now < healthCache.until) return healthCache.checks;
+  const entry = { until: now + HEALTH_OK_MS, checks: runHealthChecks(env) };
+  healthCache = entry;
+  void entry.checks.then((checks) => {
+    if (Object.values(checks).some((v) => v !== "ok")) entry.until = now + HEALTH_FAILED_MS;
+  });
+  return entry.checks;
+}
+
+async function runHealthChecks(env: Env): Promise<Record<string, string>> {
+  const check = async (name: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+      return "ok";
+    } catch (e) {
+      console.error(
+        JSON.stringify({ healthz: name, error: e instanceof Error ? e.message : String(e) }),
+      );
+      return "failed";
+    }
+  };
+  const [d1, r2, durableObjects] = await Promise.all([
+    check("d1", () => env.DB.prepare("SELECT 1").first()),
+    check("r2", () => env.BLOBS.list({ limit: 1 })),
+    check("durable_objects", async () => {
+      const r = await libraryStub(env, "_healthz").ping();
+      if (r !== "ok") throw new Error("unexpected reply");
+    }),
+  ]);
+  return { d1, r2, durable_objects: durableObjects };
+}
 
 const depsFor = (env: Env): Deps => {
   // Each query in the request's D1 session (TEMPRA-85, d1session.ts), the binding outside one.
   const db = routedDb(env.DB);
   authenticate ??= d1Authenticate(db, Date.now, authCache.ms, authCache.tokens);
-  quota ??= new Quota(
-    quotaBackend(
-      db,
-      // The account's AccountFeeds object by user id, apart from its feed leases (by handle).
-      (userId) => {
-        const ns = env.ACCOUNT_FEEDS as DurableObjectNamespace<AccountFeeds>;
-        return ns.get(ns.idFromName(counterName(userId)));
-      },
-      mailOutbox(env),
-      d1Notifications(db),
-    ),
-    { origin: env.APP_ORIGIN },
-  );
   // `caller` is the agent behind the calls, for presence on the feed (TEMPRA-219); null for a
   // person, and for the Worker's own calls (downloads, maintenance).
   const client = (doId: string, caller: Caller | null = null) => {
@@ -156,11 +232,7 @@ const depsFor = (env: Env): Deps => {
       return result;
     }, caller);
   };
-  const meter: Deps["meter"] = (e) => {
-    try {
-      env.USAGE.writeDataPoint(usagePoint(e));
-    } catch {}
-  };
+  const meter: Deps["meter"] = meterTo(env);
   return {
     authenticate,
     accounts: invalidatingAccounts(d1Accounts(db), authCache),
@@ -170,21 +242,14 @@ const depsFor = (env: Env): Deps => {
     outbox: mailOutbox(env),
     notifications: d1Notifications(db),
     managed: managedDeps(env),
-    async rateLimit(kind, key) {
-      const limiter =
-        // Renders share WRITE_LIMITER's 60 a minute under their own `render:` keys (TEMPRA-166).
-        kind === "write" || kind === "render"
-          ? env.WRITE_LIMITER
-          : kind === "session"
-            ? env.SESSION_LIMITER
-            : env.REQUEST_LIMITER;
-      return (await limiter.limit({ key })).success;
-    },
+    rateLimit: rateLimiter(env),
     meter,
-    // Not bound in local dev (cloudflare.config.ts): every render answers "render unavailable".
-    site: (env as unknown as { SITE?: SiteService }).SITE ?? null,
-    renderDiagram: serviceRenderer((env as unknown as { RENDER?: RenderService }).RENDER, meter),
-    posterFrame: servicePoster((env as unknown as { RENDER?: RenderService }).RENDER, meter),
+    // Not bound in local dev, nor without `render: true` (cloudflare.config.ts): then there is
+    // no renderer, and MCP offers no `render`.
+    renderDiagram: optional(env).RENDER
+      ? serviceRenderer(optional(env).RENDER as RenderService, meter)
+      : undefined,
+    posterFrame: servicePoster(optional(env).RENDER as RenderService | undefined, meter),
     // Each blob put is recorded in D1 first, so the sweep never lists the bucket (TEMPRA-81).
     blobs: recordingBlobStore(r2BlobStore(env.BLOBS), d1BlobRefs(db)),
     // Scaled copies under variants/ in the same bucket (TEMPRA-153); reads only, so no recording.
@@ -210,25 +275,7 @@ const depsFor = (env: Env): Deps => {
         } while (cursor);
       }
     },
-    health: async () => {
-      const check = async (fn: () => Promise<unknown>) => {
-        try {
-          await fn();
-          return "ok";
-        } catch (e) {
-          return e instanceof Error ? e.message : String(e);
-        }
-      };
-      const [d1, r2, durableObjects] = await Promise.all([
-        check(() => env.DB.prepare("SELECT 1").first()),
-        check(() => env.BLOBS.list({ limit: 1 })),
-        check(async () => {
-          const r = await libraryStub(env, "_healthz").ping();
-          if (r !== "ok") throw new Error("unexpected reply");
-        }),
-      ]);
-      return { d1, r2, durable_objects: durableObjects };
-    },
+    health: () => isolateHealth(env),
     recovery: {
       async restore(doId, target, actor) {
         const stub = libraryStub(env, doId);
@@ -280,10 +327,7 @@ const depsFor = (env: Env): Deps => {
         return obj ? { body: obj.body, size: obj.size } : null;
       },
     },
-    quota,
-    // Every surface's writes pass the monthly quotas first (TEMPRA-232); reads go straight on.
-    library: (token, surface) =>
-      quotaGuarded(quota, token, client(token.library.do_id, callerOf(token, surface))),
+    library: (token, surface) => client(token.library.do_id, callerOf(token, surface)),
     feed: async (doId, request, { prefix, account }) => {
       // A place under the account's cap first (feed-leases.ts), then the library's own cap.
       const lease = crypto.randomUUID();
@@ -312,36 +356,6 @@ const depsFor = (env: Env): Deps => {
 
 const worker = createWorker(depsFor);
 
-/**
- * The operator's portal's way in (TEMPRA-278, operator.ts): RPC over the admin Worker's OPERATOR
- * service binding, with no route. Cloudflare Access signed the operator in before the admin Worker
- * calls; each method checks the email it passes is OPERATOR_EMAIL again, and refuses otherwise.
- */
-export class Operator extends WorkerEntrypoint<Env> {
-  private ops(operator: string) {
-    const env = this.env;
-    const expected = env.OPERATOR_EMAIL?.trim().toLowerCase();
-    if (!expected || operator.trim().toLowerCase() !== expected) {
-      throw new Error("Not the operator.");
-    }
-    const d = depsFor(env);
-    return operatorOps(d, env.APP_ORIGIN);
-  }
-  people(operator: string) {
-    return this.ops(operator).people();
-  }
-  invite(operator: string, email: string) {
-    return this.ops(operator).invite(email);
-  }
-  decide(operator: string, email: string, decision: "invited" | "dismissed") {
-    if (decision !== "invited" && decision !== "dismissed") throw new Error("Approve or dismiss.");
-    return this.ops(operator).decide(email, decision);
-  }
-  activity(operator: string) {
-    return this.ops(operator).activity();
-  }
-}
-
 /** The 5-minute cron that sends batched notification mail; any other is the daily one. */
 const NOTIFY_CRON = "*/5 * * * *";
 
@@ -352,8 +366,8 @@ export default {
 
   /**
    * The crons in cloudflare.config.ts: every 5 minutes the batched notification mail (TEMPRA-74);
-   * daily the blob sweep and the operator digest (v2 spec: A3). People's digests went with
-   * TEMPRA-189.
+   * daily the blob sweep and the account rows' pruning, its result logged (the operator's digest
+   * went with the hosted service, TEMPRA-244).
    */
   async scheduled(controller, env) {
     // Queued on MAIL_QUEUE (TEMPRA-89); local dev's consumer keeps it in the dev outbox.
@@ -385,30 +399,13 @@ export default {
       prune: () => pruneAccounts(env.DB, new Date()),
       now: new Date(),
     });
-    // @tempra's spend this month (TEMPRA-233); a failed read only leaves the line out.
-    try {
-      result.agentSpend = await agentSpendThisMonth(env.DB, new Date());
-    } catch (e) {
-      console.error(JSON.stringify({ agent_spend: String(e) }));
-    }
-    // The waitlist (v2 spec: Accounts and sign-in): the digest counts who waits, past the notice cap.
-    const waiting = (await d1Accounts(env.DB).waitlist()).length;
-    if (waiting) result.attention.push(`${waiting} waiting on the waitlist: /waitlist`);
     // Notification mail that failed yesterday (bounces, as far as sending tells us).
     const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
     const failed = await mail.notifications.failures(yesterday);
     if (failed)
       result.attention.push(`${failed} mails failed to send on ${yesterday}, after their retries`);
+    // To the Worker's logs, where the owner looks (`bun run logs`).
     console.log(JSON.stringify({ sweep: result }));
-    if (result.attention.length && env.OPERATOR_EMAIL && outbox) {
-      await outbox.send({
-        key: `digest:${new Date().toISOString().slice(0, 10)}`,
-        kind: "operator",
-        to: env.OPERATOR_EMAIL,
-        subject: `Tempra digest: ${result.attention.length} to look at`,
-        text: digestText(result),
-      });
-    }
   },
 
   /**
@@ -418,17 +415,13 @@ export default {
    * drift scan, each message on its own, retried on failure.
    */
   async queue(batch, env, ctx) {
-    if (batch.queue.startsWith("tempra-mail")) {
+    if (queueKind(batch.queue) === "mail") {
       // One mail after another, so a batch paces itself; a failure backs off on its own.
       const d = {
         mailer: mailSender(env),
         sent: d1SentLog(env.DB),
         recordFailure: (day: string) => d1Notifications(env.DB).recordFailure(day),
-        meter: (e: { kind: "email"; account: string }) => {
-          try {
-            env.USAGE.writeDataPoint(usagePoint(e));
-          } catch {}
-        },
+        meter: meterTo(env),
         now: () => new Date(),
       };
       for (const msg of batch.messages) {
@@ -438,7 +431,7 @@ export default {
       }
       return;
     }
-    if (batch.queue.startsWith("tempra-agent")) {
+    if (queueKind(batch.queue) === "agent") {
       const d = depsFor(env);
       const turn = {
         ...d,

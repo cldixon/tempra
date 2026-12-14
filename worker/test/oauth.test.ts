@@ -116,6 +116,7 @@ describe("OAuth for MCP clients", () => {
     const s = setup();
     // An account with no libraries yet: approving creates one named notes.
     const fresh = await s.accounts.user("fresh@example.com");
+    await s.accounts.setMayCreateLibraries(fresh.id, true);
     const cookie = `${SESSION_COOKIE}=${s.sessionFor(fresh.id)}`;
     const asFresh: App = {
       request: (input, init) => {
@@ -224,6 +225,7 @@ describe("OAuth for MCP clients", () => {
       "agents",
       "libraries",
       "handle_holds",
+      "instance",
       "users",
     ]) {
       db.run(`DELETE FROM ${t}`);
@@ -242,7 +244,7 @@ describe("OAuth for MCP clients", () => {
 
   test("deleting the library, or the account, revokes its connections", async () => {
     for (const how of ["library", "account"] as const) {
-      const { app } = setup();
+      const { app, db } = setup();
       const clientId = await register(app);
       const flow = await begin(app, clientId);
       const done = await submit(app, flow, approve);
@@ -256,6 +258,8 @@ describe("OAuth for MCP clients", () => {
         how === "library"
           ? ["/api/v1/libraries/owner/demo/delete", "demo"]
           : ["/api/v1/account/delete", "owner"];
+      // The instance's owner cannot delete their account (TEMPRA-244): this one gives it up first.
+      if (how === "account") db.run("UPDATE instance SET owner = NULL");
       const del = await api(app, path, "POST", { confirm });
       expect(del.status).toBe(204);
       const r = await app.request("/mcp", {
@@ -495,6 +499,7 @@ describe("OAuth for MCP clients", () => {
       "agents",
       "libraries",
       "handle_holds",
+      "instance",
       "users",
     ]) {
       db.run(`DELETE FROM ${t}`);
@@ -672,5 +677,52 @@ describe("OAuth for MCP clients", () => {
       expect((await post(on.tokens.access_token, { slug: "nope" })).status).toBe(401);
       expect(await accounts.library("owner", "nope")).toBeNull();
     });
+  });
+});
+
+describe("dynamic client registration is bounded", () => {
+  const registerWith = (app: App, uris: string[], ip = "203.0.113.7") =>
+    app.request("/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+      body: JSON.stringify({
+        client_name: "Bounded",
+        redirect_uris: uris,
+        token_endpoint_auth_method: "none",
+      }),
+    });
+
+  test("a registered client lapses after 30 days", async () => {
+    const s = setup();
+    const before = Date.now();
+    const clientId = await register(s.app);
+    const entry = [...s.kv.data.entries()].find(([k]) => k.includes(clientId))?.[1];
+    expect(entry?.expires).not.toBeNull();
+    const days = ((entry?.expires ?? 0) - before) / 86_400_000;
+    expect(days).toBeGreaterThan(29.9);
+    expect(days).toBeLessThan(30.1);
+  });
+
+  test("at most 10 redirect URIs, each at most 2048 characters", async () => {
+    const { app } = setup();
+    const many = Array.from({ length: 11 }, (_, i) => `https://client.example/cb/${i}`);
+    expect((await registerWith(app, many)).status).toBe(400);
+    expect((await registerWith(app, many.slice(0, 10))).status).toBe(201);
+    const long = `https://client.example/${"a".repeat(2048)}`;
+    expect((await registerWith(app, [long])).status).toBe(400);
+  });
+
+  test("registrations are limited per IP address", async () => {
+    const s = setup();
+    const seen: string[] = [];
+    s.deps.rateLimit = async (kind, key) => {
+      seen.push(`${kind} ${key}`);
+      return key !== "register:198.51.100.9";
+    };
+    expect((await registerWith(s.app, [REDIRECT])).status).toBe(201);
+    const r = await registerWith(s.app, [REDIRECT], "198.51.100.9");
+    expect(r.status).toBe(429);
+    expect(((await r.json()) as { error: string }).error).toBe("too_many_requests");
+    expect(seen).toEqual(["write register:203.0.113.7", "write register:198.51.100.9"]);
   });
 });

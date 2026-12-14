@@ -9,6 +9,10 @@ export interface Me {
   actor: string;
   /** The account's theme (take 4): as chosen, dark when never chosen (TEMPRA-285). */
   theme?: "system" | "light" | "dark" | null;
+  /** The instance's owner (TEMPRA-244). */
+  owner?: boolean;
+  /** May create libraries: the owner always, anyone else once the owner allows it (TEMPRA-244). */
+  create_libraries?: boolean;
 }
 
 /** An actor as a person reads it: a handle for a person (`human:cl_dixon` → `cl_dixon`), an agent as is. */

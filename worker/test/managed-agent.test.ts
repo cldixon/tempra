@@ -66,12 +66,9 @@ async function seed(s: S) {
   }
 }
 
-/** The agent on for the demo library's owner, with a daily cap in dollars. */
+/** The instance's daily cap for the agent, in dollars (TEMPRA-244: one cap, set by the owner). */
 function enable(s: S, usd = 5) {
-  s.db.run("UPDATE users SET limits = ? WHERE id = ?", [
-    JSON.stringify({ agent_daily_usd: usd }),
-    OWNER.id,
-  ]);
+  s.db.run("UPDATE instance SET agent_daily_usd = ? WHERE id = 1", [usd]);
 }
 
 /** The agent's queue and feed as the Worker would wire them, captured. */
@@ -94,12 +91,12 @@ function memoryBudget(): AgentBudget & { charged: number[] } {
   const charged: number[] = [];
   return {
     charged,
-    async spent(user, day) {
-      return spent.get(`${user}|${day}`) ?? 0;
+    async spent(day) {
+      return spent.get(day) ?? 0;
     },
-    async charge(user, day, micro) {
+    async charge(_user, day, micro) {
       charged.push(micro);
-      spent.set(`${user}|${day}`, (spent.get(`${user}|${day}`) ?? 0) + micro);
+      spent.set(day, (spent.get(day) ?? 0) + micro);
     },
   };
 }
@@ -224,13 +221,16 @@ describe("the trigger (postComment)", () => {
     expect(t.threads[0]?.comments[0]?.mentions).toEqual(["@tempra"]);
   });
 
-  test("off for the owner's account: @tempra is plain text and nothing is queued", async () => {
+  test("off without a model (no ANTHROPIC_API_KEY): @tempra is plain text", async () => {
     const s = setup();
     await seed(s);
-    const { jobs, announced } = wire(s);
+    s.deps.managed = undefined;
+    const jobs: AgentJob[] = [];
     await ask(s, jobs, "@tempra what is margin?");
-    expect(jobs).toHaveLength(0);
-    expect(announced).toHaveLength(0);
+    const t = (await (await s.app.request(`${API}/comments?status=all`)).json()) as {
+      threads: (Thread & { comments: { mentions?: string[] }[] })[];
+    };
+    expect(t.threads[0]?.comments[0]?.mentions ?? []).toEqual([]);
   });
 
   test("no mention, a resolve, or the agent's own comment: nothing; a reply in its thread: a turn", async () => {
@@ -681,7 +681,7 @@ describe("the daily budget", () => {
     expect(costMicros({ input_tokens: 1, output_tokens: null })).toBe(4);
   });
 
-  test("kept per account and day in D1", async () => {
+  test("kept per account and day in D1, spent summed over the instance", async () => {
     const { d1, db } = bunD1();
     db.run(
       "INSERT INTO users (id, email, actor, handle, created) VALUES ('u', 'u@x', 'human:u', 'u', ?)",
@@ -691,8 +691,8 @@ describe("the daily budget", () => {
     await b.charge("u", "2026-10-30", 0, true);
     await b.charge("u", "2026-10-30", 1500);
     await b.charge("u", "2026-10-30", 500);
-    expect(await b.spent("u", "2026-10-30")).toBe(2000);
-    expect(await b.spent("u", "2026-10-31")).toBe(0);
+    expect(await b.spent("2026-10-30")).toBe(2000);
+    expect(await b.spent("2026-10-31")).toBe(0);
     expect(db.query("SELECT calls, turns FROM agent_usage").get()).toEqual({ calls: 2, turns: 1 });
   });
 

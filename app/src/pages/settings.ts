@@ -5,6 +5,7 @@
  */
 export { default as Account } from "./Account.svelte";
 export { default as Agents } from "./Agents.svelte";
+export { default as Instance } from "./Instance.svelte";
 export { default as Invitations } from "./Invitations.svelte";
 export { default as Restore } from "./Restore.svelte";
 export { default as Revert } from "./Revert.svelte";

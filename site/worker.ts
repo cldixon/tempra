@@ -1,9 +1,8 @@
 /**
- * The tempra-site Worker: serves the static build (dist/) through the ASSETS binding, adds
- * security headers, and fills in the landing page's "edited <date>" with the day it is served
- * (TEMPRA-286), so a static build never freezes it. It has no host of its own since TEMPRA-276: the app's
- * Worker owns tempra.dev (and redirects www) and asks this one, through its SITE service binding,
- * for `/` when nobody is signed in and for the site's own paths.
+ * The tempra-site Worker: tempra.dev. It serves the static build (dist/) through the ASSETS
+ * binding, adds security headers, sends www.tempra.dev to the apex, and fills in the landing
+ * page's "edited <date>" with the day it is served (TEMPRA-286), so a static build never freezes
+ * it. Tempra is self-hosted, so this host holds no app: only the landing page and the docs.
  */
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -53,7 +52,13 @@ export function createWorker(clock: () => Date = () => new Date()) {
     async fetch(request: Request, env: Env): Promise<Response> {
       // A page's body changes with the date, so it is never answered 304 from the build's ETag;
       // the build's hashed files under /_astro/ keep their validators.
-      const path = new URL(request.url).pathname;
+      const url = new URL(request.url);
+      // One host: www goes to the apex, path and query kept.
+      if (url.hostname.startsWith("www.")) {
+        url.hostname = url.hostname.slice(4);
+        return Response.redirect(url.href, 301);
+      }
+      const path = url.pathname;
       let toAssets = request;
       if (!path.startsWith("/_astro/")) {
         toAssets = new Request(request);

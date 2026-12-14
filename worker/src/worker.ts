@@ -15,6 +15,39 @@ import { type Admission, admit, mcpWrites, tokenAdmission } from "./usage";
 const HOUR = 3600;
 
 /**
+ * Dynamic client registration is open, as MCP clients need it, so what one can store is bounded:
+ * a client lapses after 30 days (a connection's refresh keeps working only as long as its grant),
+ * registers at most this many redirect URIs of at most this length, and each IP address registers
+ * against WRITE_LIMITER's per-minute limit under its own `register:` key.
+ */
+const CLIENT_TTL = 30 * 24 * HOUR;
+export const MAX_REDIRECT_URIS = 10;
+export const MAX_REDIRECT_URI_LENGTH = 2048;
+
+function registrationRefused(metadata: Record<string, unknown>) {
+  const uris = metadata.redirect_uris;
+  if (!Array.isArray(uris)) return undefined; // The provider's own validation answers.
+  if (uris.length > MAX_REDIRECT_URIS) {
+    return { description: `At most ${MAX_REDIRECT_URIS} redirect_uris.` };
+  }
+  if (uris.some((u) => typeof u === "string" && u.length > MAX_REDIRECT_URI_LENGTH)) {
+    return { description: `A redirect URI is at most ${MAX_REDIRECT_URI_LENGTH} characters.` };
+  }
+  return undefined;
+}
+
+/** POST /register over its IP address's limit: RFC 6749's error shape, with a 429. */
+async function registrationLimited(request: Request, d: Deps): Promise<Response | null> {
+  if (request.method !== "POST" || !d.rateLimit) return null;
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  if (await d.rateLimit("write", `register:${ip}`)) return null;
+  return Response.json(
+    { error: "too_many_requests", error_description: "Too many registrations; try again soon." },
+    { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } },
+  );
+}
+
+/**
  * The Worker's fetch handler: Cloudflare's OAuth provider in front of everything (spec: Apps under
  * Auth). It serves OAuth discovery, /register and /token, guards /mcp (OAuth access tokens, or our
  * own bearer tokens through resolveExternalToken), and hands every other request to the app.
@@ -140,6 +173,7 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
             if (e instanceof StoreError) return Response.json(e.toJSON(), { status: e.status });
             throw e;
           }
+          const renderDiagram = d.renderDiagram;
           // What the tool call cost its library's object, metered under its name (TEMPRA-228).
           const { value: res, cost } = await withCosts(() =>
             handleMcp(request, {
@@ -154,11 +188,11 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
               images: d.images ?? imagesService({ blobs: d.blobs }),
               meter: (e) => d.meter?.({ ...e, account: who.account }),
               fetch: d.fetch,
-              // The render tool and read's diagrams (TEMPRA-166), counted per account.
-              render: (req, library) =>
-                d.renderDiagram
-                  ? d.renderDiagram(req, { account: who.account, library })
-                  : Promise.resolve({ error: { message: RENDER_UNAVAILABLE, line: 0, column: 0 } }),
+              // The render tool and read's diagrams (TEMPRA-166), counted per account. Without
+              // the render Worker there is no renderer, and the server offers no `render`.
+              ...(renderDiagram && {
+                render: (req, library) => renderDiagram(req, { account: who.account, library }),
+              }),
               poster: (req, library) =>
                 d.posterFrame
                   ? d.posterFrame(req, { account: who.account, library })
@@ -181,6 +215,11 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
       authorizeEndpoint: "/authorize",
       tokenEndpoint: "/token",
       clientRegistrationEndpoint: "/register",
+      clientRegistrationTTL: CLIENT_TTL,
+      clientRegistrationCallback: ({ clientMetadata }) => registrationRefused(clientMetadata),
+      // Client ID Metadata Documents stay on (claude.ai and other MCP clients identify themselves
+      // by one): the provider fetches only an https URL, through global_fetch_strictly_public (no
+      // private addresses), 5 KiB at most, within 10 s, cached, and never returns the body.
       clientIdMetadataDocumentEnabled: true,
       scopesSupported: SCOPES,
       accessTokenTTL: HOUR,
@@ -207,7 +246,7 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
   };
 
   return {
-    fetch(request, env, ctx) {
+    async fetch(request, env, ctx) {
       const url = new URL(request.url);
       // Plain http reaches the Worker when the zone does not force https. Only https (or a
       // loopback host in dev) is an origin: the OAuth metadata and session cookies need it.
@@ -219,6 +258,10 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
       // (TEMPRA-276, hosts.ts); agents and OAuth on the former host are served in place.
       const moved = hostRedirect(request, hostsFrom(env));
       if (moved) return moved;
+      if (url.pathname === "/register") {
+        const limited = await registrationLimited(request, deps(env));
+        if (limited) return limited;
+      }
       return providerFor(url.origin).fetch(request, env, ctx);
     },
   };

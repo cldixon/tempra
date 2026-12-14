@@ -3,14 +3,37 @@
  * details from cloudflare.config.ts. cf resource commands take resource IDs, not names or bindings,
  * so D1 commands get the ID from the config.
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import config, { deploymentFor } from "../cloudflare.config";
-import { retryDelayMs, transientCfError } from "./cf-retry";
+import {
+  type CfOptions,
+  cf,
+  cfReason,
+  d1Raw,
+  ensureQueuesNamed,
+  findOrCreateD1,
+  setCfDir,
+} from "./cf-run";
 import { PROBE_RULE_REF, probeRule } from "./edge-rules";
 
+// The runner and the by-name helpers live in cf-run.ts, free of this repository's config, so the
+// instance CLI (instance/cli) uses them too. Here they run in worker/.
+export {
+  buckets,
+  type CfOptions,
+  cf,
+  d1Id,
+  d1Raw,
+  findOrCreateBucket,
+  findOrCreateD1,
+  findOrCreateKv,
+  kvId,
+  kvNamespaces,
+  kvTitle,
+} from "./cf-run";
+
 export const WORKER_DIR = new URL("..", import.meta.url).pathname;
+setCfDir(WORKER_DIR);
 
 /** Where `cf dev` keeps local state (it runs the Wrangler bundler); local D1 commands use it too. */
 export const LOCAL_STATE = join(WORKER_DIR, ".wrangler/state");
@@ -37,14 +60,7 @@ export function boundQueues(): string[] {
  * a Worker that binds a missing Queue fails to deploy. Safe to repeat; it never deletes one.
  */
 export async function ensureQueues(): Promise<void> {
-  const existing = new Set(
-    (JSON.parse(await cf(["queues", "list"])) as { queue_name: string }[]).map((q) => q.queue_name),
-  );
-  for (const name of boundQueues()) {
-    if (existing.has(name)) continue;
-    console.log(`Creating Queue ${name}`);
-    await cf(["queues", "create", "--queue-name", name]);
-  }
+  await ensureQueuesNamed(boundQueues());
 }
 
 /**
@@ -56,7 +72,7 @@ export async function ensureQueues(): Promise<void> {
 export async function ensureReadReplication(): Promise<void> {
   const want = deploymentFor(MODE).readReplication;
   if (!want) return;
-  const db = accountsDb();
+  const db = await resolveAccountsDb();
   const info = JSON.parse(await cf(["d1", "get", db.id])) as {
     read_replication?: { mode?: string };
   };
@@ -176,15 +192,6 @@ export async function ensureEmailRouting(): Promise<void> {
   }
 }
 
-/** cf's own reason for a failure (an API error such as "[10000] Authentication error"). */
-function cfReason(e: unknown): string {
-  // The first line of cf's output only names the command; the API's error is a later one.
-  const lines = String((e as Error)?.message ?? e)
-    .split("\n")
-    .map((l) => l.replace(/^[│┌└\s]+/, "").trim());
-  return lines.find((l) => /\[\d+\]/.test(l)) ?? lines.find(Boolean) ?? "unknown error";
-}
-
 interface ZoneRule {
   id: string;
   ref?: string;
@@ -281,135 +288,24 @@ export function accountsDb(): { name: string; id: string } {
   return { name: db.name, id: db.id };
 }
 
-export interface CfOptions {
-  /** Run against local dev state instead of the account. */
-  local?: boolean;
-  /** Local state directory; defaults to LOCAL_STATE. */
-  persistTo?: string;
-  cwd?: string;
-  /**
-   * Per attempt; a call that times out, or fails with a transient API error, is retried twice.
-   * Default 20 s local, 120 s remote.
-   */
-  timeoutMs?: number;
-}
-
-/** Whether `text` is a complete JSON document (cf prints its result as one at the end). */
-function completeJson(text: string): boolean {
-  if (!text.trim()) return false;
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
+/**
+ * The account database with its id: the config's, or for a database bound by name alone (an
+ * instance), the id of the one of that name, created if missing. `bun run deploy` migrates it.
+ */
+export async function resolveAccountsDb(): Promise<{ name: string; id: string }> {
+  const db = worker?.env?.DB as { type?: string; name?: string; id?: string } | undefined;
+  if (db?.type !== "d1" || !db.name) {
+    throw new Error("cloudflare.config.ts must bind DB to a D1 database with a name.");
   }
+  return { name: db.name, id: db.id || (await findOrCreateD1(db.name)) };
 }
 
 /**
- * Runs `cf <args>`, resolving to stdout (JSON for most commands); rejects with cf's output on
- * failure. cf (beta) sometimes finishes its work and prints its result, then never exits: a
- * confirmation prompt it already answered keeps it alive (seen on `d1 migrations apply`, and
- * now and then on `d1 raw`). So once stdout holds a complete JSON result and cf has been quiet
- * for a moment, the result counts and the process is stopped. A call that still hangs times out
- * and is retried, and so is one that fails with a transient error from Cloudflare's API (a
- * timeout, a reset connection, a 5xx, a 429; TEMPRA-52); every call made through this helper
- * must be safe to repeat.
+ * Applies D1 migrations (./migrations) to the account database, locally or remotely; to the
+ * database `id` when given (`resolveAccountsDb`'s, for one bound by name).
  */
-export async function cf(args: string[], opts: CfOptions = {}): Promise<string> {
-  const full = ["bunx", "cf", ...args];
-  if (opts.local) full.push("--local", "--persist-to", opts.persistTo ?? LOCAL_STATE);
-  const timeout = opts.timeoutMs ?? (opts.local ? 20_000 : 120_000);
-  const attempts = 3;
-  for (let attempt = 1; ; attempt++) {
-    const dir = mkdtempSync(join(tmpdir(), "tempra-cf-"));
-    const outFile = join(dir, "out");
-    const errFile = join(dir, "err");
-    try {
-      // Its own process group: cf runs under bunx as a child process, which a kill of bunx alone
-      // leaves running (the gate leaked one per call, reparented to init, until the runner ended).
-      const p = Bun.spawn(full, {
-        detached: true,
-        cwd: opts.cwd ?? WORKER_DIR,
-        env: { ...process.env, CF_SEND_TELEMETRY: "false", CI: "1" },
-        stdin: "ignore",
-        stdout: Bun.file(outFile),
-        stderr: Bun.file(errFile),
-      });
-      let exited = false;
-      p.exited.then(() => {
-        exited = true;
-      });
-      const started = Date.now();
-      let lastOut = "";
-      let quietSince = Date.now();
-      let lingered = false;
-      while (!exited) {
-        await Bun.sleep(250);
-        if (exited) break;
-        const out = readFileSync(outFile, "utf8");
-        if (out !== lastOut) {
-          lastOut = out;
-          quietSince = Date.now();
-        } else if (completeJson(out) && Date.now() - quietSince > 1500) {
-          lingered = true;
-          break;
-        }
-        if (Date.now() - started > timeout) break;
-      }
-      // The whole group, whether cf exited or not: what it started must not outlive the call.
-      try {
-        process.kill(-p.pid, "SIGKILL");
-      } catch {
-        // The group is already gone.
-      }
-      await p.exited;
-      const out = readFileSync(outFile, "utf8");
-      const err = readFileSync(errFile, "utf8");
-      // A command that wants confirmation prints "Aborted." without --force and still exits 0.
-      if (/^Aborted\.\s*$/m.test(`${out}\n${err}`)) {
-        throw new Error(
-          `cf ${args.join(" ")} asked for confirmation (pass --force):\n${err}${out}`,
-        );
-      }
-      if (lingered || p.exitCode === 0) return out;
-      const timedOut = !lingered && p.signalCode !== null;
-      if (timedOut && attempt < attempts) {
-        console.error(
-          `cf ${args.slice(0, 3).join(" ")} timed out; retrying (${attempt}/${attempts - 1})`,
-        );
-        continue;
-      }
-      if (!timedOut && attempt < attempts && transientCfError(`${err}\n${out}`)) {
-        const wait = retryDelayMs(attempt);
-        console.error(
-          `cf ${args.slice(0, 3).join(" ")} failed with a transient error; retrying in ${wait / 1000} s (${attempt}/${attempts - 1})`,
-        );
-        await Bun.sleep(wait);
-        continue;
-      }
-      const why = timedOut ? "timed out" : `exited ${p.exitCode}`;
-      throw new Error(`cf ${args.join(" ")} ${why}:\n${err}${out}`);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-}
-
-/** Applies D1 migrations (./migrations) to the account database, locally or remotely. */
-export function applyMigrations(opts: CfOptions = {}): Promise<string> {
-  return cf(["d1", "migrations", "apply", accountsDb().id, "--dir", "migrations"], opts);
-}
-
-/** Runs SQL against a D1 database by id; returns the columns and rows of the last statement. */
-export async function d1Raw(
-  id: string,
-  sql: string,
-  opts: CfOptions = {},
-): Promise<{ columns: string[]; rows: unknown[][] }> {
-  type Result = { results?: { columns?: string[]; rows?: unknown[][] } };
-  const out = JSON.parse(await cf(["d1", "raw", id, "--sql", sql], opts)) as Result[] | Result;
-  const last = Array.isArray(out) ? out.at(-1) : out;
-  return { columns: last?.results?.columns ?? [], rows: last?.results?.rows ?? [] };
+export function applyMigrations(opts: CfOptions = {}, id = accountsDb().id): Promise<string> {
+  return cf(["d1", "migrations", "apply", id, "--dir", "migrations"], opts);
 }
 
 /** Runs SQL against the account database; returns the rows of the last statement. */

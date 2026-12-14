@@ -1,0 +1,169 @@
+---
+/**
+ * The docs: one page, Get started, from nothing to an instance with people and an agent on it. Its
+ * facts are the README's "Deploy your own", the CLI's usage (instance/cli/commands.ts) and
+ * service/instances.md in tempra-dev; change them there first. One page on purpose: add to it
+ * before adding another.
+ */
+import Doc from "../layouts/Doc.astro";
+import { CREATE, REPO } from "../site";
+
+const sections = [
+  { id: "what-you-need", title: "What you need" },
+  { id: "create-your-instance", title: "Create your instance" },
+  { id: "sign-in", title: "Sign in" },
+  { id: "invite-people", title: "Invite people" },
+  { id: "connect-an-agent", title: "Connect an agent" },
+  { id: "send-mail", title: "Send mail" },
+  { id: "update", title: "Update" },
+  { id: "deploy-on-push", title: "Deploy on push" },
+  { id: "look-after-it", title: "Look after it" },
+  { id: "how-it-works", title: "How it works" },
+];
+
+const MCP_URL = "https://<your-host>/mcp";
+const CLAUDE_CODE = `claude mcp add --transport http tempra https://<your-host>/mcp \\
+  --header "Authorization: Bearer <token>"`;
+---
+
+<Doc
+  title="Get started"
+  description="Your own Tempra in your Cloudflare account, with one command."
+  sections={sections}
+>
+  <h2 id="what-you-need">What you need</h2>
+  <ul>
+    <li><a href="https://bun.sh">bun</a>.</li>
+    <li>
+      A Cloudflare account. Workers Free should be enough for a small team: every Cloudflare
+      product an instance uses is on the free plan, though we have not yet proven it on a fresh
+      free account. Cloudflare asks for a payment method to turn on R2 and Zero Trust and charges
+      nothing for either. On Free, mail goes only to addresses you verify in Cloudflare, and large
+      uploads, imports and exports may hit Free's 10 ms CPU limit; Workers Paid, $5 a month, lifts
+      both.
+    </li>
+    <li>
+      Optionally a domain on a zone in that account. Without one the instance is on
+      {" "}<code>workers.dev</code>.
+    </li>
+  </ul>
+
+  <h2 id="create-your-instance">Create your instance</h2>
+  <pre><code>{CREATE}</code></pre>
+  <p>
+    That asks for a Worker name, which also names the instance's database, bucket and queues, and
+    an optional domain. It writes the folder <code>my-tempra</code> (your settings in
+    <code>tempra.config.json</code> and a dependency on <code>@tempra/instance</code>, which holds
+    the prebuilt Worker), signs you in to Cloudflare if needed (<code>bunx cf auth login</code>; no
+    API token) and runs setup. Setup:
+  </p>
+  <ol>
+    <li>
+      Checks the account and lists everything missing at once, each with the link that fixes it.
+      Nothing is changed until the list is empty.
+    </li>
+    <li>Asks for your email (your Cloudflare login's by default) and makes you the owner.</li>
+    <li>Creates the D1 database, the R2 bucket and the Queues.</li>
+    <li>
+      Sets up sign-in through Cloudflare Access: a Zero Trust organization if the account has
+      none, and the Access application.
+    </li>
+    <li>Deploys, and ends with the URL to open.</li>
+  </ol>
+  <p>
+    Run it again any time with <code>bun run setup</code>; it changes nothing that is already
+    right. With no terminal, <code>--worker</code>, <code>--domain</code> and <code>--email</code>
+    answer the three questions.
+  </p>
+
+  <h2 id="sign-in">Sign in</h2>
+  <p>
+    Open the URL and sign in with your email: Cloudflare Access mails you a one-time PIN. Access
+    lets anyone prove an email; the instance itself admits only you and the people you invite. A
+    Zero Trust organization is free for up to 50 people, and each person who completes a PIN takes
+    one of those seats.
+  </p>
+  <p>
+    If setup was given no email (no terminal, or CI), it prints a one-time setup code instead: open
+    <code>/claim</code> on your instance and enter it with your email to become the owner.
+  </p>
+
+  <h2 id="invite-people">Invite people</h2>
+  <p>
+    Open Instance from your avatar's menu and invite an email there, or invite an email to one of
+    your libraries (its Settings, Members). An invitation works at once; nothing needs deploying.
+    By default an invited person works only in the libraries shared with them; the Instance page
+    sets who may create libraries.
+  </p>
+
+  <h2 id="connect-an-agent">Connect an agent</h2>
+  <p>
+    The instance serves an MCP server at <code>/mcp</code>; each connection reaches one library.
+    In claude.ai and other apps, add <code>{MCP_URL}</code> as a custom connector and choose, on
+    the consent page, which library and what the app may do. For Claude Code and scripts, make a
+    token on the instance's Agents page (<code>/agents</code>):
+  </p>
+  <pre><code>{CLAUDE_CODE}</code></pre>
+  <p>The people you invite connect their own agents the same way.</p>
+  <p>
+    @tempra, the agent that answers comments, runs on your own Anthropic key:
+    <code>bun run secrets set ANTHROPIC_API_KEY</code>.
+  </p>
+
+  <h2 id="send-mail">Send mail</h2>
+  <p>
+    An instance sends no mail until you turn it on; invitations work without it, since the person
+    simply signs in. With a domain on the instance:
+  </p>
+  <pre><code>bun run mail setup</code></pre>
+  <p>
+    That onboards a <code>mail.</code> subdomain of your domain for Cloudflare Email Sending, adds
+    its DNS records and deploys. The instance then mails invitations and notifications.
+    <code>--dry-run</code> only says what it would do; <code>bun run mail off</code> stops it.
+  </p>
+
+  <h2 id="update">Update</h2>
+  <pre><code>bun run update</code></pre>
+  <p>
+    That moves the folder to the latest <code>@tempra/instance</code> and deploys, which applies
+    the database migrations the new version ships.
+  </p>
+
+  <h2 id="deploy-on-push">Deploy on push</h2>
+  <p>
+    Commit the folder to a GitHub repository. Its workflow deploys every push to <code>main</code>
+    once the repository has the secrets <code>CLOUDFLARE_API_TOKEN</code> and
+    <code>CLOUDFLARE_ACCOUNT_ID</code>:
+  </p>
+  <pre><code>bun run ci</code></pre>
+  <p>
+    That opens Cloudflare's token page with exactly the permissions a deploy needs, reads the
+    token without showing it, and sets both secrets with <code>gh</code>.
+  </p>
+
+  <h2 id="look-after-it">Look after it</h2>
+  <ul>
+    <li>
+      <code>bun run status</code>: what exists in your account, the URL, the version deployed, the
+      owner, and whether sign-in and mail are on. It changes nothing.
+    </li>
+    <li><code>bun run logs</code>: the Worker's live logs.</li>
+    <li>
+      <code>bun run destroy</code>: deletes the instance and everything in it from Cloudflare. It
+      lists what it will delete and asks you to type the Worker's name first.
+    </li>
+  </ul>
+
+  <h2 id="how-it-works">How it works</h2>
+  <p>
+    An instance is one Worker in your account that serves the app, the API and MCP. Each library
+    is a Durable Object with its own SQLite database, where every change is recorded. Accounts and
+    access are in D1, attached files in R2, agents' connections in KV, and background work goes
+    through Queues. Your folder holds only settings; the code comes from
+    <code>@tempra/instance</code>, so an update is a new version of one dependency.
+  </p>
+  <p>
+    The folder's README lists its other commands. Tempra is MIT licensed; the code is
+    {" "}<a href={REPO}>on GitHub</a>.
+  </p>
+</Doc>

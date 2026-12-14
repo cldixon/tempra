@@ -11,8 +11,6 @@ permissions:
 
 # A newer push to a PR supersedes its running checks. Each push to main runs on its own (its group is
 # its run id), so one run never holds up the next (TEMPRA-18).
-# Deploys are ordered by the job-level groups below, and a deploy job whose commit is no longer the
-# tip of main skips itself, so an older run can never overwrite a newer deploy.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -95,30 +93,54 @@ jobs:
         env:
           CF_SEND_TELEMETRY: "false"
 
-  # The landing page (site/, tempra.dev): Astro check, the Worker's tests, a static build. Its
-  # previews and deploys run on Cloudflare Workers Builds, not here (tempra-dev: delivery/site).
-  site:
-    name: site/ builds
+  # The published packages (TEMPRA-316, instance/ and create-tempra/): packed, a folder made by the
+  # packed create-tempra installs @tempra/instance from the tarball, and `deploy --dry-run` builds
+  # and validates it there, with no Cloudflare credentials. Releases run the same (release.yml).
+  instance:
+    name: The instance package installs and builds
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: site
+    env:
+      CF_SEND_TELEMETRY: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
-      - run: bun run check
-      - run: bun test
-      - run: bun run build
+      - run: bun run --cwd instance smoke
 
-  # CI/CD (tempra-dev library: delivery/ci-cd). Each stage is off until the operator turns it on
-  # with a repository variable, once its prerequisites exist: PREVIEWS, STAGING_DEPLOYS and
-  # PRODUCTION_DEPLOYS = on. Production follows staging in the same run, with no approval step
-  # (tempra-dev: decisions/production-without-approval); a required reviewer on the `production`
-  # environment would add one back.
+  # A real instance, end to end (instance/scripts/e2e.ts): the packed create-tempra with its
+  # answers as flags sets up and deploys tempra-e2e-<random> in the Cloudflare account, the test
+  # uses it (the app, Access, a page through the API, MCP), runs setup again and destroys it; it
+  # is destroyed whatever fails. Not for forks: their runs get no secrets. One at a time, so two
+  # runs never crowd the account's limits.
+  e2e:
+    name: An instance deploys end to end
+    needs: [instance]
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: instance-e2e
+      cancel-in-progress: false
+    env:
+      CF_SEND_TELEMETRY: "false"
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd instance e2e
+
+  # Nothing here deploys on a push to main: the hosted deployment (staging and production on
+  # tempra.dev) is retired (TEMPRA-322), and an owner's instance deploys from its own repository.
+  # PR previews run only while the repository variable PREVIEWS is `on`.
 
   # PR #N's own Worker on pr-N.tempra.dev (delivery/preview-deployments). Not for forks: their
   # runs get no secrets.
@@ -186,187 +208,3 @@ jobs:
           else
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$body"
           fi
-
-  # Every merge to main: migrations, deploy, then a check against the live staging Worker.
-  staging:
-    name: Deploy staging
-    needs: [check, gate, standalone]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOYS == 'on'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    concurrency:
-      group: deploy-staging
-      cancel-in-progress: false
-    outputs:
-      deployed: ${{ steps.tip.outputs.deploy }}
-    environment:
-      name: staging
-      url: https://staging.tempra.dev
-    env:
-      CF_SEND_TELEMETRY: "false"
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      SMOKE_TOKEN: ${{ secrets.STAGING_MCP_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Still the tip of main?
-        id: tip
-        run: |
-          tip=$(git ls-remote origin refs/heads/main | cut -f1)
-          if [ "$tip" = "$GITHUB_SHA" ]; then echo "deploy=true" >> "$GITHUB_OUTPUT"
-          else echo "deploy=false" >> "$GITHUB_OUTPUT"; echo "::notice::Superseded by $tip; not deploying $GITHUB_SHA."; fi
-      - if: steps.tip.outputs.deploy == 'true'
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - if: steps.tip.outputs.deploy == 'true'
-        run: bun install --frozen-lockfile
-      - if: steps.tip.outputs.deploy == 'true'
-        working-directory: worker
-        run: bun run deploy --mode staging --message "${{ github.sha }}"
-      # The managed agent's model key (TEMPRA-222), from the GitHub secret through Cloudflare's
-      # API; skipped quietly when the secret is empty.
-      - if: steps.tip.outputs.deploy == 'true'
-        name: Set the agent's key
-        working-directory: worker
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: bun scripts/worker-secret.ts --mode staging --name ANTHROPIC_API_KEY
-      - if: steps.tip.outputs.deploy == 'true'
-        name: Check staging
-        working-directory: worker
-        run: |
-          curl -fsS --retry 10 --retry-delay 6 --retry-all-errors https://staging.tempra.dev/healthz
-          # Signed out, the root is the landing page (TEMPRA-276).
-          curl -fsS https://staging.tempra.dev/ | grep -q '/sign-in"'
-          if [ -n "$SMOKE_TOKEN" ]; then
-            bun scripts/mcp-smoke.ts --url https://staging.tempra.dev --token "$SMOKE_TOKEN"
-          fi
-
-  # After staging, in the `production` environment (no required reviewer, so nothing waits). A run
-  # whose commit is no longer the tip of main skips the deploy.
-  production:
-    name: Deploy production
-    needs: [staging]
-    # A run whose commit was superseded before staging never deploys production.
-    if: vars.PRODUCTION_DEPLOYS == 'on' && needs.staging.outputs.deployed == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    concurrency:
-      group: deploy-production
-      cancel-in-progress: false
-    outputs:
-      deployed: ${{ steps.tip.outputs.deploy }}
-    environment:
-      name: production
-      url: https://tempra.dev
-    env:
-      CF_SEND_TELEMETRY: "false"
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      SMOKE_TOKEN: ${{ secrets.PRODUCTION_MCP_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Still the tip of main?
-        id: tip
-        run: |
-          tip=$(git ls-remote origin refs/heads/main | cut -f1)
-          if [ "$tip" = "$GITHUB_SHA" ]; then echo "deploy=true" >> "$GITHUB_OUTPUT"
-          else echo "deploy=false" >> "$GITHUB_OUTPUT"; echo "::notice::Superseded by $tip; not deploying $GITHUB_SHA."; fi
-      - if: steps.tip.outputs.deploy == 'true'
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - if: steps.tip.outputs.deploy == 'true'
-        run: bun install --frozen-lockfile
-      - if: steps.tip.outputs.deploy == 'true'
-        working-directory: worker
-        env:
-          # Where incoming mail to the config's addresses is forwarded (inboundMail, hello@tempra.dev).
-          OPERATOR_EMAIL: ${{ secrets.PREVIEW_EMAIL }}
-        run: bun run deploy --mode production --message "${{ github.sha }}"
-      - if: steps.tip.outputs.deploy == 'true'
-        name: Set the agent's key
-        working-directory: worker
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: bun scripts/worker-secret.ts --mode production --name ANTHROPIC_API_KEY
-      - if: steps.tip.outputs.deploy == 'true'
-        name: Check production
-        working-directory: worker
-        run: |
-          curl -fsS --retry 10 --retry-delay 6 --retry-all-errors https://tempra.dev/healthz
-          # The former host stays for existing connections (TEMPRA-276), www redirects, and the
-          # root is the landing page to someone signed out.
-          curl -fsS --retry 10 --retry-delay 6 --retry-all-errors https://app.tempra.dev/healthz
-          test "$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' https://www.tempra.dev/)" = "301 https://tempra.dev/"
-          curl -fsS https://tempra.dev/ | grep -q '/sign-in"'
-          if [ -n "$SMOKE_TOKEN" ]; then
-            bun scripts/mcp-smoke.ts --url https://tempra.dev --token "$SMOKE_TOKEN" --read-only
-            bun scripts/mcp-smoke.ts --url https://app.tempra.dev --token "$SMOKE_TOKEN" --read-only
-          fi
-
-  # The operator's portal (TEMPRA-278, admin/): after each app deploy it binds to, in jobs of their
-  # own so a failure here never holds the app back. Off until the repository variable ADMIN_DEPLOYS
-  # is `on` (the API token needs the Access permissions first; admin/scripts/deploy.ts says which).
-  # The deploy makes sure of Cloudflare Access (one-time PIN, only OPERATOR_EMAIL, 2-hour sessions)
-  # before deploying, and the check asks the host with no sign-in: Access must answer, not the page.
-  admin-staging:
-    name: Deploy the admin portal (staging)
-    needs: [staging]
-    if: vars.ADMIN_DEPLOYS == 'on' && needs.staging.outputs.deployed == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: deploy-admin-staging
-      cancel-in-progress: false
-    env:
-      CF_SEND_TELEMETRY: "false"
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - run: bun install --frozen-lockfile
-      - working-directory: admin
-        env:
-          OPERATOR_EMAIL: ${{ secrets.PREVIEW_EMAIL }}
-          ANALYTICS_TOKEN: ${{ secrets.ANALYTICS_TOKEN }}
-        run: bun run deploy --mode staging
-      - name: Signed out, Access answers
-        run: |
-          got=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --retry 5 --retry-delay 6 https://admin-staging.tempra.dev/)
-          echo "$got"
-          case "$got" in "302 https://"*".cloudflareaccess.com/"*) ;; *) exit 1 ;; esac
-
-  admin-production:
-    name: Deploy the admin portal (production)
-    needs: [production]
-    if: vars.ADMIN_DEPLOYS == 'on' && needs.production.outputs.deployed == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: deploy-admin-production
-      cancel-in-progress: false
-    env:
-      CF_SEND_TELEMETRY: "false"
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - run: bun install --frozen-lockfile
-      - working-directory: admin
-        env:
-          OPERATOR_EMAIL: ${{ secrets.PREVIEW_EMAIL }}
-          ANALYTICS_TOKEN: ${{ secrets.ANALYTICS_TOKEN }}
-        run: bun run deploy --mode production
-      - name: Signed out, Access answers
-        run: |
-          got=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' --retry 5 --retry-delay 6 https://admin.tempra.dev/)
-          echo "$got"
-          case "$got" in "302 https://"*".cloudflareaccess.com/"*) ;; *) exit 1 ;; esac

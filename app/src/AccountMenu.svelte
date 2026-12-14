@@ -7,8 +7,8 @@
   import type { Me } from "./ui";
 
   /**
-   * The avatar and its menu (take 4, board 08): who, then Account and Agents; the theme; Sign
-   * out. Email settings are on Account (TEMPRA-189).
+   * The avatar and its menu (take 4, board 08): who, then Account and Agents (and Instance for
+   * the instance's owner); the theme; Sign out. Email settings are on Account (TEMPRA-189).
    */
   let { me }: { me: Me | null } = $props();
   const handle = $derived(me?.handle ?? "");
@@ -33,6 +33,10 @@
   <hr />
   <a class="menu-item" href="/account"><Icon name="user" />Account</a>
   <a class="menu-item" href="/agents"><Icon name="plug" />Agents</a>
+  {#if me?.owner}
+    <!-- The instance's settings (TEMPRA-323), its owner's alone. -->
+    <a class="menu-item" href="/instance"><Icon name="settings" />Instance</a>
+  {/if}
   <hr />
   <div class="menu-theme">
     <Icon name="theme" />

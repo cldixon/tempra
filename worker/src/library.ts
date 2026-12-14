@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { AccountFeeds } from "./account-feeds";
 import { d1BlobRefs } from "./blobrefs";
-import { type CallResult, callStore, type LibraryMethod, r2BlobStore } from "./client";
+import { type CallResult, callStore, grows, type LibraryMethod, r2BlobStore } from "./client";
 import {
   broadcast,
   broadcastPresence,
@@ -19,14 +19,13 @@ import {
   WRITE_METHODS,
 } from "./feed";
 import { ensureHealthRow, reportHealth } from "./library-health";
-import { DEFAULT_STORAGE_MB } from "./limits";
+import { defaultStorageMb, readLimitSettings, StorageLimit } from "./limits";
 import {
   DEFAULT_RETENTION_DAYS,
   type MaintenanceResult,
   MaintenanceSchedule,
   runMaintenance,
 } from "./maintain";
-import { recordStorage, StorageReport } from "./quota";
 import { prepareRestore, type RestoreOutcome, type RestoreTarget } from "./recovery";
 import {
   addCost,
@@ -50,10 +49,6 @@ export class Library extends DurableObject<Env> {
   private alarmChecked = false;
   /** Writes the reads counted in memory a few seconds after the first of them (TEMPRA-87). */
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The library's storage in D1, for the account's quota across libraries (TEMPRA-232). */
-  private readonly storage = new StorageReport((bytes) =>
-    recordStorage(this.env.DB, this.libraryId(), bytes),
-  );
   private readonly schedule = new MaintenanceSchedule(
     {
       getAlarm: () => this.ctx.storage.getAlarm(),
@@ -74,6 +69,15 @@ export class Library extends DurableObject<Env> {
   private readonly presence = new Presence();
   /** Every statement's rows, so each call returns what it cost (TEMPRA-228). */
   private readonly rows = new RowTally();
+  /**
+   * The storage limit the instance's owner set (service/limits), else LIBRARY_STORAGE_MB: read
+   * from D1 before a write that grows the library, at most once a minute, never inside the
+   * store's transaction.
+   */
+  private readonly storageLimit = new StorageLimit(
+    async () => (await readLimitSettings(this.env.DB)).storageMb,
+    () => defaultStorageMb(this.env.LIBRARY_STORAGE_MB),
+  );
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -141,9 +145,11 @@ export class Library extends DurableObject<Env> {
     caller: Caller | null,
   ): Promise<CallResult> {
     const writes = WRITE_METHODS.has(method);
+    // Only a write that grows the library asks for the limit (a read never costs a D1 call).
+    const storageLimitBytes = grows(method, args) ? await this.storageLimit.bytes() : undefined;
     const before = writes ? this.store.headSeq() : 0;
     const result = await callStore(this.store, r2BlobStore(this.env.BLOBS), method, args, {
-      storageLimitBytes: this.storageLimitBytes(),
+      storageLimitBytes,
       references: (hashes) =>
         d1BlobRefs(this.env.DB).reference(this.libraryId(), hashes, new Date()),
       // Reads counted as their surface and reader kind (TEMPRA-220).
@@ -167,7 +173,6 @@ export class Library extends DurableObject<Env> {
       } catch (e) {
         console.error("maintenance alarm failed", e);
       }
-      if (this.store.headSeq() > before) this.storage.changed(() => this.store.storageBytes());
     }
     if (this.store.pendingReads() > 0) this.flushSoon();
     return result;
@@ -373,20 +378,16 @@ export class Library extends DurableObject<Env> {
     }
   }
 
-  /** The storage cap per library, from the deployment's LIBRARY_STORAGE_MB. */
-  private storageLimitBytes(): number {
-    return (Number(this.env.LIBRARY_STORAGE_MB) || DEFAULT_STORAGE_MB) * 1048576;
-  }
-
   /**
    * After a pass: the library's health row in D1 (TEMPRA-92), written only when it changed, and
-   * its storage for the account's quota (TEMPRA-232). Never throws: a row not written is caught
+   * its storage. Never throws: a row not written is caught
    * by the digest as an overdue pass.
    */
   private async reportHealth(failure: string | null) {
     try {
       await reportHealth(this.env.DB, this.libraryId(), this.store, {
-        limitBytes: this.storageLimitBytes(),
+        // No limit: nothing is ever near it.
+        limitBytes: (await this.storageLimit.bytes()) ?? Number.POSITIVE_INFINITY,
         failure,
         now: new Date(),
       });

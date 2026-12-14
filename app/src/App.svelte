@@ -48,6 +48,7 @@
       case "agents":
       case "account":
       case "invitations":
+      case "instance":
         return address.page;
       case "redirect":
         return "libraries";
@@ -127,6 +128,8 @@
     {#await settings() then S}<S.Account done={route.done} />{:catch}{@render chunkFailed()}{/await}
   {:else if route.page === "invitations"}
     {#await settings() then S}<S.Invitations />{:catch}{@render chunkFailed()}{/await}
+  {:else if route.page === "instance"}
+    {#await settings() then S}<S.Instance />{:catch}{@render chunkFailed()}{/await}
   {:else if route.page === "redirect"}
     <Redirect to={route.to} />
   {:else if pinnedUrls}

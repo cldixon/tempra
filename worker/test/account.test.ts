@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { sha256Hex } from "../src/format/hash";
+import { deleteAccount } from "../src/lifecycle";
 import { LINK_MINUTES, SESSION_COOKIE } from "../src/session";
 import { ORIGIN, setup, UI } from "./harness";
 
@@ -71,10 +73,22 @@ describe("first run (v2 spec: Onboarding)", () => {
     expect(bad.status).toBe(400);
     expect(await s.accounts.libraries(user.id)).toEqual([]);
 
-    // The welcome page: the handle, then the library with its starter note.
+    // The welcome page: the handle, then the library with its starter note, once the
+    // instance's owner allows this person to create libraries (TEMPRA-244).
     expect((await call(app, "/api/v1/account/handle", "PUT", { handle: "Newbie" })).status).toBe(
       200,
     );
+    const refused = await call(app, "/api/v1/libraries", "POST", { slug: "notes", starter: true });
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { code: string }).code).toBe("create_not_allowed");
+    const meNow = async () =>
+      (await (await app.request("/api/v1/me")).json()) as { create_libraries: boolean };
+    expect((await meNow()).create_libraries).toBe(false);
+    const allow = await call(s.app, "/api/v1/instance/people/newbie", "PUT", {
+      create_libraries: true,
+    });
+    expect(allow.status).toBe(200);
+    expect((await meNow()).create_libraries).toBe(true);
     const done = await call(app, "/api/v1/libraries", "POST", { slug: "notes", starter: true });
     expect(done.status).toBe(201);
     expect(await done.json()).toMatchObject({ owner: "newbie", slug: "notes" });
@@ -161,6 +175,19 @@ describe("account page (v2 spec: Accounts and sign-in)", () => {
   };
   const account = async (app: App) =>
     (await (await app.request("/api/v1/account")).json()) as Account;
+
+  test("says whether this instance sends mail, and whether this is its owner", async () => {
+    const s = setup();
+    expect(await (await s.app.request("/api/v1/account")).json()).toMatchObject({
+      mail: true,
+      owner: true,
+    });
+    const stranger = await s.stranger();
+    expect(await (await stranger.app.request("/api/v1/account")).json()).toMatchObject({
+      mail: true,
+      owner: false,
+    });
+  });
 
   test("sessions: this device, and signing out another", async () => {
     const s = setup();
@@ -332,6 +359,61 @@ describe("deleting (v2 spec: A2)", () => {
     expect(home.headers.get("Location")).toBe("/welcome");
   });
 
+  test("the instance's owner: refused before anything is deleted (TEMPRA-244)", async () => {
+    const s = setup();
+    const count = (sql: string) => (s.db.query(sql).get() as { n: number }).n;
+    const [lib] = await s.accounts.libraries("user_1");
+    await s.accounts.createToken({
+      libraryId: lib?.id ?? "",
+      actor: "claude-code/owner",
+      scope: "write",
+      prefix: null,
+      expires: null,
+      mcpTiers: "all",
+      createdBy: "user_1",
+    });
+    const libraries = count("SELECT COUNT(*) AS n FROM libraries WHERE owner = 'user_1'");
+    const live = "SELECT COUNT(*) AS n FROM tokens WHERE revoked IS NULL";
+    const tokens = count(live);
+    expect(libraries).toBeGreaterThan(0);
+    expect(tokens).toBeGreaterThan(0);
+    const r = await call(s.app, "/api/v1/account/delete", "POST", { confirm: "owner" });
+    expect(r.status).toBe(409);
+    const body = (await r.json()) as { code: string; error: string };
+    expect(body.code).toBe("instance_owner");
+    expect(body.error).toContain("bun run destroy");
+    expect(r.headers.get("Set-Cookie") ?? "").not.toContain("Max-Age=0");
+    // Everything is still there: the libraries, their tokens, the session.
+    expect(count("SELECT COUNT(*) AS n FROM libraries WHERE owner = 'user_1'")).toBe(libraries);
+    expect(count(live)).toBe(tokens);
+    expect((await s.app.request("/owner/demo/")).status).toBe(200);
+    expect((await s.req("/tree")).status).toBe(200);
+
+    // deleteAccount itself refuses first: no library destroyed, no connection listed or revoked.
+    const touched: string[] = [];
+    const oauth = {
+      listUserGrants: async () => {
+        touched.push("list");
+        return { items: [] };
+      },
+      revokeGrant: async () => {
+        touched.push("revoke");
+      },
+    } as unknown as OAuthHelpers;
+    const owner = await s.accounts.user("owner@example.com");
+    const destroyed: string[] = [];
+    await expect(
+      deleteAccount(
+        { accounts: s.accounts, destroyLibrary: async (id) => void destroyed.push(id) },
+        oauth,
+        owner,
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "instance_owner" });
+    expect(touched).toEqual([]);
+    expect(destroyed).toEqual([]);
+    expect(count("SELECT COUNT(*) AS n FROM libraries WHERE owner = 'user_1'")).toBe(libraries);
+  });
+
   test("an account: confirm by handle; everything goes but a tombstone", async () => {
     const s = setup();
     const stranger = await s.stranger();
@@ -347,15 +429,19 @@ describe("deleting (v2 spec: A2)", () => {
     );
     expect(forged.status).toBe(403);
 
+    // The instance's owner cannot delete their account (TEMPRA-244); once it has no owner,
+    // as here, the account goes like any other.
+    const owner = await call(s.app, "/api/v1/account/delete", "POST", { confirm: "owner" });
+    expect(owner.status).toBe(409);
+    s.db.run("UPDATE instance SET owner = NULL");
     const done = await call(s.app, "/api/v1/account/delete", "POST", { confirm: "owner" });
     expect(done.status).toBe(204);
     expect(done.headers.get("Set-Cookie")).toContain("Max-Age=0");
     expect(s.db.query("SELECT COUNT(*) AS n FROM users WHERE id = 'user_1'").get()).toEqual({
       n: 0,
     });
-    expect(s.db.query("SELECT email_hash FROM deleted_accounts").all()).toEqual([
-      { email_hash: sha256Hex("owner@example.com") },
-    ]);
+    // Nothing of the deleted account's email is kept, not even its hash.
+    expect(s.db.query("SELECT email_hash FROM deleted_accounts").all()).toEqual([]);
     expect((await s.app.request("/", { redirect: "manual" })).status).toBe(302);
     // The stranger's account is untouched.
     expect((await stranger.app.request("/stranger/demo/")).status).toBe(200);
@@ -416,6 +502,11 @@ describe("changing the email (v2 spec: A3)", () => {
       to: "owner@example.com",
       subject: "Your Tempra email changed",
     });
+    // The owner's own notice names nobody to write to, and no hosted service.
+    expect(s.outbox.at(-1)?.text).toContain(
+      "Didn't change it? This address no longer signs in to your account.",
+    );
+    expect(s.outbox.at(-1)?.text).not.toContain("tempra.dev");
     // The account is the same; it signs in with the new address now.
     expect((await s.accounts.user("new@example.org")).id).toBe("user_1");
     expect(
@@ -454,6 +545,27 @@ describe("changing the email (v2 spec: A3)", () => {
     expect(await used.text()).toContain("expired or was already used");
   });
 
+  test("the old address is told whom to write to: the instance's owner, never tempra.dev", async () => {
+    const s = setup();
+    const stranger = await s.stranger();
+    await call(stranger.app, "/api/v1/account/email", "POST", { email: "moved@example.org" });
+    const t = linkIn(s.outbox.at(-1)?.text ?? "").searchParams.get("t") ?? "";
+    expect((await post(stranger.app, "/account/email/confirm", { t })).status).toBe(303);
+    const notice = s.outbox.at(-1);
+    expect(notice).toMatchObject({ to: "stranger@example.com" });
+    expect(notice?.text).toContain("Write to owner@example.com, who runs this Tempra.");
+    expect(`${notice?.text}${notice?.html}`).not.toContain("tempra.dev");
+
+    // The owner's own notice names nobody.
+    await call(s.app, "/api/v1/account/email", "POST", { email: "boss@example.org" });
+    const t2 = linkIn(s.outbox.at(-1)?.text ?? "").searchParams.get("t") ?? "";
+    expect((await post(s.app, "/account/email/confirm", { t: t2 })).status).toBe(303);
+    const own = s.outbox.at(-1);
+    expect(own).toMatchObject({ to: "owner@example.com" });
+    expect(own?.text).toContain("This address no longer signs in to your account.");
+    expect(`${own?.text}${own?.html}`).not.toContain("tempra.dev");
+  });
+
   test("an address another account uses cannot be taken", async () => {
     const s = setup();
     await s.stranger();
@@ -465,17 +577,17 @@ describe("changing the email (v2 spec: A3)", () => {
   });
 });
 
-describe("terms and privacy (v2 spec: A3)", () => {
-  test("on the landing page; the app's old URLs redirect there, and sign-in links them", async () => {
+describe("terms and privacy (TEMPRA-244: none in an instance)", () => {
+  test("the app serves no terms or privacy, and sign-in links none", async () => {
     const s = setup();
     for (const path of ["/terms", "/privacy"]) {
       const r = await s.anon.request(path, { redirect: "manual" });
-      expect(r.status).toBe(301);
-      expect(r.headers.get("Location")).toBe(`https://tempra.dev${path}`);
+      expect(r.status).not.toBe(200);
+      expect(r.headers.get("Location") ?? "").not.toContain("tempra.dev");
     }
     const signIn = await text(s.anon.request("/sign-in"));
-    expect(signIn).toContain('<a href="https://tempra.dev/terms">');
-    expect(signIn).toContain('<a href="https://tempra.dev/privacy">');
+    expect(signIn).not.toContain("/terms");
+    expect(signIn).not.toContain("/privacy");
   });
 });
 

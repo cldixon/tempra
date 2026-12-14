@@ -143,6 +143,9 @@ describe("the app's pages (TEMPRA-9)", () => {
       readFileSync(Bun.resolveSync("@tempra/design/mark.svg", import.meta.dir), "utf8"),
     );
     expect(headers).toContain("/mark.svg\n  Cache-Control: public, max-age=86400");
+    // An instance is private: crawlers are asked to keep out, and every file says noindex.
+    expect(readFileSync(join(PUBLIC, "robots.txt"), "utf8")).toBe("User-agent: *\nDisallow: /\n");
+    expect(headers).toContain("/*\n  X-Robots-Tag: noindex");
   });
 
   test("the Worker's config serves the app's dist/public/ as its assets", async () => {
@@ -469,15 +472,15 @@ describe("errors as pages (V-1)", () => {
       expect(html).toContain("<h1>Not found</h1>");
       expect(html).toContain('<a class="button primary" href="/">Go to your libraries</a>');
       // The public pages' flat frame (TEMPRA-126): a skip link to the main content, the
-      // wordmark linking to tempra.dev, no sheet, and the foot's links as a list.
+      // wordmark linking home, no sheet, and no foot (TEMPRA-244: no terms or privacy).
       expect(r.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
       // Dark, with no account to choose otherwise (TEMPRA-285).
       expect(html).toContain('<html lang="en" data-theme="dark"><head>');
       expect(html).toContain('<a class="skip-link" href="#main">');
       expect(html).toContain('<main id="main" class="public-main">');
-      expect(html).toContain('<a class="wordmark mark-lockup" href="https://tempra.dev/">');
+      expect(html).toContain('<a class="wordmark mark-lockup" href="/">');
       expect(html).not.toContain("public-sheet");
-      expect(html).toContain('<nav aria-label="Footer"><ul role="list">');
+      expect(html).not.toContain('<nav aria-label="Footer">');
     }
     for (const path of ["/api/v1/nope", `${API}/nope`, "/api/nope"]) {
       const r = await s.app.request(path, browser);

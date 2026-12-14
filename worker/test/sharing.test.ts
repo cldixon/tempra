@@ -72,18 +72,39 @@ describe("invitations (tempra-dev: v2/sharing, TEMPRA-61)", () => {
     expect(after.invitations).toBeUndefined();
   });
 
-  test("an email with no account is answered the same, and nothing is sent", async () => {
+  test("an email with no account: another owner's invite is answered the same, and nothing is sent", async () => {
     const s = setup();
     await s.stranger("friend@example.com");
+    const other = await s.stranger("other@example.com");
     const before = s.outbox.length;
-    const nobody = await invite(s, "nobody@example.com");
-    const someone = await invite(s, "friend@example.com");
+    const from = (to: string) =>
+      call(other.app, `/api/v1/libraries/${other.user.handle}/demo/invitations`, "POST", {
+        to,
+        role: "read",
+      });
+    const nobody = await from("nobody@example.com");
+    const someone = await from("friend@example.com");
     expect(nobody.status).toBe(202);
     expect(someone.status).toBe(202);
     expect((await nobody.json()) as unknown).toEqual(await someone.json());
     expect(s.outbox.slice(before).map((m) => m.to)).toEqual(["friend@example.com"]);
+    expect(await s.accounts.findAccount({ email: "nobody@example.com" })).toBeNull();
     // A handle is public (it is in every URL), so an unknown one is said plainly.
     expect((await invite(s, "@nobody")).status).toBe(404);
+  });
+
+  test("the instance's owner inviting a new email brings them in (TEMPRA-244)", async () => {
+    const s = setup();
+    const before = s.outbox.length;
+    const r = await invite(s, "New@Example.com");
+    expect(r.status).toBe(202);
+    expect((await r.json()) as unknown).toEqual({ sent: "if_account" });
+    expect(s.outbox.slice(before).map((m) => m.to)).toEqual(["new@example.com"]);
+    const made = await s.accounts.findAccount({ email: "new@example.com" });
+    expect(made).toBeTruthy();
+    // They may sign in; they may not create libraries until the owner allows it.
+    expect(await s.accounts.mayJoin("new@example.com")).toBe(true);
+    expect(await s.accounts.mayCreateLibraries(made?.id ?? "")).toBe(false);
   });
 
   test("decline, withdraw, expiry and renewal", async () => {

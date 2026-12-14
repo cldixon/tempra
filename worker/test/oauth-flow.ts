@@ -142,6 +142,8 @@ export async function setupStranger(
   accounts: ReturnType<typeof setup>["accounts"],
 ): Promise<string> {
   const user = await accounts.user("stranger@example.com");
+  // Someone the instance's owner allowed to create libraries (TEMPRA-244).
+  await accounts.setMayCreateLibraries(user.id, true);
   await accounts.createLibrary("demo", user);
   return user.handle;
 }

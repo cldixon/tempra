@@ -4,7 +4,6 @@ import type { TokenInfo } from "./auth";
 import type { LibraryClient } from "./client";
 import {
   AGENT_ACTOR,
-  agentEnabled,
   type ManagedAgent,
   type ManagedDeps,
   replying,
@@ -27,12 +26,10 @@ import { tokenAdmission } from "./usage";
  * wrote in the thread, a mention to the person mentioned; never to the person who acted in the
  * app themselves (their agents acting for them do notify them), and only to people who can reach
  * the library at that moment. Items are closed by what resolves them: a resolved thread, an
- * answered invitation; open items follow a moved page. A fourth, `quota` (TEMPRA-232, the
- * decision's addendum of 2026-10-31), is about the account, on no library: once at 80% and once
- * at 100% of each monthly quota (quota.ts makes it, and mails it at once), done once opened.
+ * answered invitation; open items follow a moved page.
  */
 
-export type ItemKind = "reply" | "mention" | "invitation" | "quota";
+export type ItemKind = "reply" | "mention" | "invitation";
 
 /** Kinds that are mailed at once (batched): the ones addressed to the person. */
 export const MAILED: ReadonlySet<ItemKind> = new Set(["reply", "mention"]);
@@ -422,15 +419,11 @@ export async function libraryPeople(
 
 /**
  * A library's managed agents, by the name a comment mentions them with (TEMPRA-222): @tempra,
- * when the agent is on for the library's owner (limits.ts `agent_daily_usd`) and the Worker can
- * queue its turns. `ownerId` is the owner's users id (the first of `libraryPeople`).
+ * wherever the Worker can queue its turns, which it can only with a model (TEMPRA-244: the
+ * instance's ANTHROPIC_API_KEY); its spend is held to the instance's daily cap in each turn.
  */
-export async function managedAgents(
-  d: Pick<NotifyDeps, "accounts" | "managed">,
-  ownerId: string | undefined,
-): Promise<ManagedAgent[]> {
-  if (!d.managed || !ownerId) return [];
-  return agentEnabled(await d.accounts.limits(ownerId)) ? [TEMPRA] : [];
+export function managedAgents(d: Pick<NotifyDeps, "managed">): ManagedAgent[] {
+  return d.managed ? [TEMPRA] : [];
 }
 
 /** `@handle`, not inside an email address or a path: after a start, space or punctuation. */
@@ -496,7 +489,7 @@ export async function postComment(
   const people = await libraryPeople(d.accounts, token.library);
   const body = typeof action.body === "string" ? action.body : "";
   // The owner comes first in `people` when the library is found.
-  const agents = await managedAgents(d, people[0]?.id).catch(() => []);
+  const agents = managedAgents(d);
   // The managed agent naming itself in its reply ("mention @tempra…") is not a mention of it.
   const self = ctx.actor === AGENT_ACTOR;
   const mentions = body

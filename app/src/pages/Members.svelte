@@ -3,13 +3,14 @@
   import { agentLabel, type Contributor } from "../agents";
   import { api, field, post } from "../api";
   import ConfirmDialog from "../ConfirmDialog.svelte";
+  import CopyField from "../CopyField.svelte";
   import { useConfirm } from "../confirm.svelte.ts";
   import { useAction, useLoad } from "../load.svelte.ts";
   import Moment from "../Moment.svelte";
   import Status from "../Status.svelte";
   import { day, plural } from "../ui";
   import type { Urls } from "../urls";
-  import { type MembersData, ROLE_WORDS } from "./manage";
+  import { type MembersData, memberInvitedWords, ROLE_WORDS } from "./manage";
 
   const ROLE_OPTIONS = [
     { value: "read", label: ROLE_WORDS.read },
@@ -45,7 +46,7 @@
     loaded.reload();
   };
 
-  function invite(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
+  function invite(e: SubmitEvent & { currentTarget: HTMLFormElement }, mail: boolean) {
     e.preventDefault();
     const form = e.currentTarget;
     const to = field(form, "to");
@@ -56,11 +57,7 @@
         role,
       });
       form.reset();
-      done(
-        r.sent === "invited"
-          ? `Invited @${r.handle}. They accept it from their notifications.`
-          : "If that address has a Tempra account, they will get the invitation.",
-      );
+      done(memberInvitedWords(r, mail));
     });
   }
   const member = (handle: string) => urls.api(`members/${encodeURIComponent(handle)}`);
@@ -194,7 +191,7 @@
 
     {#if owner}
       <h3>Invite</h3>
-      <form class="token" onsubmit={invite}>
+      <form class="token" onsubmit={(e) => invite(e, d.mail !== false)}>
         <Field label="Handle or email"
           ><input type="text" name="to" required autocomplete="off" placeholder="@ann" /></Field
         >
@@ -203,9 +200,16 @@
         >
         <Button variant="primary" type="submit" disabled={action.busy}>Invite</Button>
         <p class="small muted">
-          Only people with a Tempra account. Their agents reach this library at most at their access.
+          Only people with an account on this instance. Their agents reach this library at most at their access.
         </p>
       </form>
+      {#if d.mail === false}
+        <p class="small">
+          This Tempra sends no email, so an invitation waits in the person's notifications until
+          they next sign in. Send them the address where they sign in:
+        </p>
+        <p><CopyField value={`${location.origin}/`} label="the instance's address" /></p>
+      {/if}
       {#if (d.invitations ?? []).length > 0}
         <h3>Waiting</h3>
         <ul>

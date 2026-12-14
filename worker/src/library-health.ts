@@ -92,8 +92,9 @@ function countsJson(c: HealthCounts | null): string | null {
 
 /**
  * Writes a library's row when anything in it changed (an upsert whose update is skipped when
- * nothing differs, so an unchanged report writes no row), and records its storage for the
- * account's quota (TEMPRA-232) in the same batch, likewise only when it changed.
+ * nothing differs, so an unchanged report writes no row), and records its storage in
+ * `libraries.storage_bytes` in the same batch, likewise only when it changed (the monthly quota
+ * that read it went with TEMPRA-244; the column stays a recorded fact).
  */
 export async function writeHealth(
   db: D1Database,

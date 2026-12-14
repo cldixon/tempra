@@ -18,6 +18,7 @@ import {
   type AgentSpend,
   costReport,
   dateChunks,
+  meteringNote,
   monthWindow,
   r2Class,
   reportText,
@@ -38,6 +39,9 @@ if (mode !== "production" && mode !== "staging") {
   throw new Error(`--mode is production or staging, not ${mode}`);
 }
 const d = deploymentFor(mode);
+// The operator's deployments bind their database by id (cloudflare.config.ts).
+const dbId = d.d1.id;
+if (!dbId) throw new Error(`The ${d.name} deployment binds no D1 id.`);
 const now = new Date();
 const w = monthWindow(values.month ?? thisMonth(now), now);
 
@@ -142,7 +146,7 @@ for (const [from, to] of dateChunks(w.from, w.to)) {
     to,
     scripts,
     ns: namespaces.length ? namespaces : ["none"],
-    db: d.d1.id,
+    db: dbId,
     bucket: d.r2,
     queues: queues.length ? queues : ["none"],
     kv: d.kv,
@@ -223,7 +227,7 @@ usage["kv.storage_gb_month"] = levels("kv");
 // @tempra's spend, per account, from the deployment's D1 (one SELECT).
 const q = (s: string) => `'${s.replaceAll("'", "''")}'`;
 const { rows } = await d1Raw(
-  d.d1.id,
+  dbId,
   `SELECT a.user, COALESCE(u.handle, '?'), SUM(a.micro_usd), SUM(a.calls), SUM(a.turns)
    FROM agent_usage a LEFT JOIN users u ON u.id = a.user
    WHERE a.day >= ${q(w.from)} AND a.day <= ${q(w.to)} GROUP BY a.user`,
@@ -241,6 +245,9 @@ const notes = [
   'Included amounts are the account\'s, shared with other projects: "cost" is this deployment alone on the plan, a lower bound; "none included" is the upper bound.',
   "Cost per account and the most expensive accounts wait for TEMPRA-228's per-call metering (TEMPRA-236).",
 ];
+// An instance without Analytics Engine meters nothing (TEMPRA-245): say so rather than show zeros.
+const metering = meteringNote(dataset, Number(usage["ae.data_points"] ?? 0));
+if (metering) notes.unshift(metering);
 if (now.getTime() - Date.parse(`${w.from}T00:00:00Z`) > 31 * 86_400_000) {
   notes.push(
     "The Analytics API keeps about 31 days for some datasets (D1 among them); older days may be missing.",

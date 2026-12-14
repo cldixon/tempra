@@ -34,7 +34,6 @@ const SERVED = [
   "/agents",
   "/account",
   "/invitations",
-  "/waitlist",
   "/mcp",
   "/token",
   "/register",

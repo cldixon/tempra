@@ -4,7 +4,8 @@ import { DIGEST_HEALTH_LIBRARIES, type HealthCounts, type HealthDigest } from ".
 import { MAIL_SENT_RETENTION_DAYS } from "./mail-queue";
 
 /**
- * The daily sweep and operator digest (v2 spec: A3; TEMPRA-81, TEMPRA-91; tempra-dev:
+ * The daily sweep and its summary, logged by the Worker (the operator's mailed digest went with
+ * TEMPRA-244) (v2 spec: A3; TEMPRA-81, TEMPRA-91; tempra-dev:
  * v2/blob-sweep). Attachment bytes live in R2 by hash and are shared across libraries, so deleting
  * a library cannot delete them. Which blobs are stored and which libraries reference them is kept
  * in D1 as it changes (blobrefs.ts); the daily run deletes blobs unreferenced for GRACE_DAYS:
@@ -75,8 +76,6 @@ export interface SweepResult {
   healthTotal?: number;
   /** Rows the account prune deleted; absent when it did not run. */
   pruned?: PruneResult;
-  /** @tempra's spend this month (costs.ts agentSpendThisMonth); the Worker adds it after sweep(). */
-  agentSpend?: { usd: number; projected: number; turns: number; accounts: number };
 }
 
 export async function sweep(d: SweepDeps): Promise<SweepResult> {
@@ -343,18 +342,8 @@ export function digestText(r: SweepResult): string {
           `Pruned sessions ${r.pruned.sessions}, sign-in links ${r.pruned.sign_in_links}, invitations ${r.pruned.invitations}, sent mail keys ${r.pruned.mail_sent}.`,
         ]
       : []),
-    ...(r.agentSpend ? [agentSpendLine(r.agentSpend)] : []),
     "",
   ].join("\n");
-}
-
-/**
- * The digest's cost line (TEMPRA-233): @tempra's spend at list price this month. Cloudflare's own
- * usage needs the Analytics API and a token the Worker does not hold; `bun run costs` reports it (TEMPRA-236).
- */
-export function agentSpendLine(a: NonNullable<SweepResult["agentSpend"]>): string {
-  const d = (v: number) => `$${v.toFixed(2)}`;
-  return `@tempra this month: ${d(a.usd)} so far, about ${d(a.projected)} projected (${a.turns} turns, ${a.accounts} accounts).`;
 }
 
 /** How long a sign-in link row is kept: past its expiry, it only counts toward rate limits. */
@@ -377,8 +366,8 @@ export interface PruneResult {
 /**
  * The account D1's daily prune (TEMPRA-79): expired sessions (idle_expires is never later than
  * expires, so it covers both limits), sign-in links older than a day, and invitations declined,
- * revoked or expired a month ago. Accepted invitations, deleted_accounts, handle_holds, invites
- * and the waitlist are kept: guards and records, growing with people rather than events.
+ * revoked or expired a month ago. Accepted invitations, handle_holds, invites
+ * and the waitlist (unused since TEMPRA-244, left as it was) are kept: guards and records.
  */
 export async function pruneAccounts(db: D1Database, now: Date): Promise<PruneResult> {
   const t = now.getTime();

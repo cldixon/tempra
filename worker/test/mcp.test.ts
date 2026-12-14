@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   IMAGE_BYTES_PER_CALL,
   imagesService,
@@ -9,10 +10,16 @@ import {
   MODEL_EDGE,
   variantKeysFor,
 } from "../src/images";
-import { INSTRUCTIONS, PDF_RESOURCE_BYTES } from "../src/mcp/server";
+import {
+  buildServer,
+  INSTRUCTIONS,
+  instructions,
+  type McpContext,
+  PDF_RESOURCE_BYTES,
+} from "../src/mcp/server";
 import { fakeRenderer } from "../src/render";
 import { readTar } from "../src/util/tar";
-import { setup } from "./harness";
+import { memoryBlobs, setup } from "./harness";
 import { base64, makePng, sample } from "./images";
 import { approve, connectApp } from "./oauth-flow";
 import { attachFile } from "./upload";
@@ -56,7 +63,9 @@ const doc = (title: string, body: string) =>
 
 describe("MCP server", () => {
   test("tiers: tool lists depend on the token", async () => {
-    const { app } = setup();
+    const { app, deps } = setup();
+    // With the render Worker; without it there is no `render` (its own tests, below).
+    deps.renderDiagram = async () => ({ svg: "<svg/>" });
     const names = async (token: string) =>
       (await (await connect(app, token)).client.listTools()).tools.map((t) => t.name).sort();
     const tier1 = [
@@ -118,6 +127,72 @@ describe("MCP server", () => {
     }
   });
 
+  describe("the render tool follows the render Worker (RENDER, TEMPRA-245)", () => {
+    /** The server as the Worker builds it, with a renderer or without one. */
+    async function served(render: boolean) {
+      const ctx: McpContext = {
+        actor: "agent",
+        scope: "write",
+        tiers: "all",
+        libraries: [],
+        open: () => {
+          throw new Error("no library in this test");
+        },
+        blobs: memoryBlobs(),
+        origin: "https://docs.example.com",
+        ...(render
+          ? { render: async () => ({ svg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>" }) }
+          : {}),
+      };
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      await buildServer(ctx).connect(serverSide);
+      const client = new Client({ name: "test", version: "1.0.0" });
+      await client.connect(clientSide);
+      const tools = (await client.listTools()).tools;
+      const about = (name: string) => tools.find((t) => t.name === name)?.description ?? "";
+      const read = tools.find((t) => t.name === "read");
+      const diagrams = (read?.inputSchema.properties?.diagrams as { description?: string })
+        ?.description;
+      return {
+        names: tools.map((t) => t.name),
+        instructions: client.getInstructions() ?? "",
+        write: about("write"),
+        read: about("read"),
+        diagrams: diagrams ?? "",
+      };
+    }
+
+    test("with a renderer: `render` is offered and the instructions send agents to it", async () => {
+      const s = await served(true);
+      expect(s.names).toContain("render");
+      expect(s.instructions).toBe(INSTRUCTIONS);
+      expect(s.instructions).toContain("preview a non-trivial one with `render`");
+      expect(s.write).toContain("preview a non-trivial one with `render`");
+      expect(s.read).toContain("`diagrams: true`");
+      expect(s.diagrams).toContain("drawn as images");
+    });
+
+    test("without one: no `render`, and nothing tells agents to use it", async () => {
+      const s = await served(false);
+      expect(s.names).not.toContain("render");
+      expect(s.names).toContain("search");
+      expect(s.instructions).toBe(instructions({ render: false }));
+      for (const text of [s.instructions, s.write, s.read]) {
+        expect(text).not.toContain("`render`");
+        expect(text).not.toContain("`diagrams: true`");
+      }
+      expect(s.instructions).toContain("the number `read` takes");
+      expect(s.read).toContain("diagrams are not drawn on this instance");
+      expect(s.diagrams).toMatch(/^Unavailable here/);
+      // Everything else the instructions say is unchanged.
+      expect(
+        INSTRUCTIONS.replace(" (preview a non-trivial one with `render`)", "")
+          .replace("`render` and `read` take", "`read` takes")
+          .replace(" (`diagrams: true` for diagrams)", ""),
+      ).toBe(s.instructions);
+    });
+  });
+
   test("INSTRUCTIONS and SKILL.md tell agents the same media story (TEMPRA-160, TEMPRA-211)", () => {
     const skill = readFileSync(`${import.meta.dir}/../../skills/tempra/SKILL.md`, "utf8");
     for (const term of [
@@ -157,6 +232,10 @@ describe("MCP server", () => {
       expect(skill.toLowerCase()).toContain(term.toLowerCase());
     }
     expect(skill).not.toMatch(/base64|sha256|checksum/i);
+    // Each instance has its own host, and `render` only where it has the render service.
+    expect(skill).not.toContain("tempra.dev");
+    expect(skill).toContain("`https://<your-instance>/mcp`");
+    expect(skill).toContain("exist only where the instance has the render service");
   });
 
   test("results link each page in the app, so agents hand people URLs (TEMPRA-5)", async () => {
@@ -571,9 +650,9 @@ describe("MCP server", () => {
       (c) => c.charCodeAt(0),
     );
     /** A JPEG of 3000x2000 whose comments pad it past the model's cap. */
-    const bigJpeg = () => {
+    const bigJpeg = (segments = 10) => {
       const parts: number[] = [0xff, 0xd8];
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < segments; i++) {
         parts.push(0xff, 0xfe, 0xff, 0xfd, ...new Array(0xfffb).fill(0x20));
       }
       // SOF0: 8-bit, 2000 high, 3000 wide, one component.
@@ -670,13 +749,27 @@ describe("MCP server", () => {
       ]);
     });
 
-    test("without the binding, a large image says it is too large", async () => {
+    test("without the binding, an image within a call's cap is sent as it is", async () => {
       const s = setup();
       const { client, call } = await connect(s.app);
-      await upload(s.app, call, "img/big.jpg", bigJpeg());
+      const jpeg = bigJpeg();
+      expect(jpeg.byteLength).toBeGreaterThan(MODEL_BYTES);
+      await upload(s.app, call, "img/big.jpg", jpeg);
+      const c = await content(client, { path: "img/big.jpg" });
+      const img = c[1] as { type: string; data: string; mimeType: string };
+      expect(img.type).toBe("image");
+      expect(img.mimeType).toBe("image/jpeg");
+      expect(Uint8Array.from(atob(img.data), (ch) => ch.charCodeAt(0))).toEqual(jpeg);
+    });
+
+    test("without the binding, an image over a call's cap is refused, not resized", async () => {
+      const s = setup();
+      const { client, call } = await connect(s.app);
+      // Past IMAGE_BYTES_PER_CALL (2 MB), under the 10 MB attachment cap.
+      await upload(s.app, call, "img/big.jpg", bigJpeg(40));
       const c = await content(client, { path: "img/big.jpg" });
       expect(c.map((x) => x.type)).toEqual(["text", "text"]);
-      expect((c[1] as Text).text).toContain("too large to show");
+      expect((c[1] as Text).text).toContain("too large to show here (2.5 MB) and not scaled down");
       expect((c[0] as Text).text).toContain("download (15 minutes): http");
     });
 
@@ -1097,12 +1190,12 @@ describe("MCP server", () => {
             `Diagram · mermaid, flowchart · light\nDrawn, but the PNG could not be made (PNG not drawn: Browser Rendering is not enabled); the SVG follows as text (${svg.length} B).\n${svg}`,
           );
 
+          // Without the render Worker the tool is not offered at all.
           s.deps.renderDiagram = undefined;
-          const off = await render(client, { source: FLOW });
-          expect(off.isError).toBe(true);
-          expect((off.content[0] as Text).text).toContain(
-            "Not drawn: the render service is unavailable.",
-          );
+          const off = await connect(s.app);
+          const tools = (await off.client.listTools()).tools.map((t) => t.name);
+          expect(tools).not.toContain("render");
+          expect(tools).toContain("read");
         });
 
         test("renders are capped per account", async () => {
@@ -1285,8 +1378,11 @@ describe("MCP server", () => {
 
     test("the library limit, a taken slug and bad slugs are refused", async () => {
       const s = setup();
-      s.db.run(`UPDATE users SET limits = '{"libraries": 2}' WHERE id = 'user_1'`);
       const { call } = await connectApp(s.app, creator);
+      // Eight more, so the next but one reaches the cap of 10 (LIMITS.libraries).
+      for (let n = 1; n <= 8; n++) {
+        await s.accounts.createLibrary(`more-${n}`, { id: "user_1", handle: "owner" });
+      }
       const taken = await call("create_library", { slug: "demo" });
       expect(taken.text).toContain("Error 409 slug_taken");
       for (const slug of ["Bad Slug", "owner/x", "stranger/x", "../x", "-x", "x/", ""]) {
@@ -1301,11 +1397,11 @@ describe("MCP server", () => {
       expect((await call("create_library", { slug: "second" })).isError).toBe(false);
       const over = await call("create_library", { slug: "third" });
       expect(over.text).toContain("Error 403 library_limit");
-      expect(over.text).toContain("limit of 2 libraries");
-      expect((await s.accounts.libraries("user_1")).map((l) => l.slug).sort()).toEqual([
-        "demo",
-        "second",
-      ]);
+      expect(over.text).toContain("limit of 10 libraries");
+      const slugs = (await s.accounts.libraries("user_1")).map((l) => l.slug);
+      expect(slugs).toHaveLength(10);
+      expect(slugs).toContain("second");
+      expect(slugs).not.toContain("third");
     });
   });
 });

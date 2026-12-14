@@ -6,7 +6,7 @@ import { readCookie } from "./session";
  *
  * Each request runs its D1 queries in one session, opened by `withD1Session` and held in an
  * AsyncLocalStorage, so every handle `routedDb` builds (the isolate-wide ones too: token lookups,
- * the quotas) reads through it. Outside a request (crons, queues, the Library DO) queries go to the
+ * the account lookups) reads through it. Outside a request (crons, queues, the Library DO) queries go to the
  * binding as before. Browsers' reads start at the bookmark their last write left in a cookie, or at
  * any copy; writes and requests with `Authorization` start at the primary. Correct with
  * replication on or off: without replicas every query reaches the primary anyway.

@@ -70,13 +70,65 @@ test("a page is never answered 304 from the build's ETag; hashed files keep thei
   expect(seen).toEqual([null, '"build"']);
 });
 
-test("the landing page is a doc with one way in, Sign in, and the MCP URL", async () => {
+test("www goes to the apex, keeping the path and query", async () => {
+  const r = await worker.fetch(new Request("https://www.tempra.dev/docs?x=1"), env);
+  expect(r.status).toBe(301);
+  expect(r.headers.get("Location")).toBe("https://tempra.dev/docs?x=1");
+});
+
+test("the Worker has tempra.dev and www as custom domains", async () => {
+  const config = await Bun.file(new URL("./wrangler.jsonc", import.meta.url)).text();
+  expect(config).toContain('{ "pattern": "tempra.dev", "custom_domain": true }');
+  expect(config).toContain('{ "pattern": "www.tempra.dev", "custom_domain": true }');
+});
+
+test("the landing page is a doc with the one command and one control, Get started", async () => {
   const page = await Bun.file(new URL("./src/pages/index.astro", import.meta.url)).text();
   const layout = await Bun.file(new URL("./src/layouts/Base.astro", import.meta.url)).text();
+  const shared = await Bun.file(new URL("./src/site.ts", import.meta.url)).text();
   expect(page).toContain("Docs for agents, for humans.");
   expect(page).toContain("<time data-edited");
-  expect(page).toContain("https://tempra.dev/mcp");
+  expect(page).toContain("{CREATE}");
+  expect(shared).toContain('"bun create tempra my-tempra"');
   expect(page).not.toContain('class="button');
   expect(layout.match(/class="button/g)?.length).toBe(1);
-  expect(layout).toContain(">Sign in</a>");
+  expect(layout).toContain('href="/docs">Get started</a>');
+});
+
+test("nothing is left of a hosted service: no sign-in, sign-up, terms or MCP at tempra.dev", async () => {
+  const glob = new Bun.Glob("src/**/*.{astro,ts}");
+  const root = new URL(".", import.meta.url).pathname;
+  for await (const file of glob.scan(root)) {
+    const text = await Bun.file(`${root}${file}`).text();
+    for (const gone of [
+      "/sign-in",
+      "sign-up",
+      "waitlist",
+      "tempra.dev/mcp",
+      "/terms",
+      "/privacy",
+    ]) {
+      expect(`${file}: ${text.includes(gone) ? gone : ""}`).toBe(`${file}: `);
+    }
+  }
+});
+
+test("the docs are one page with the commands an owner runs", async () => {
+  const docs = await Bun.file(new URL("./src/pages/docs.astro", import.meta.url)).text();
+  for (const said of [
+    "{CREATE}",
+    "bun run setup",
+    "bun run update",
+    "bun run mail setup",
+    "bun run destroy",
+    "bun run ci",
+    "bun run secrets set ANTHROPIC_API_KEY",
+    "https://<your-host>/mcp",
+  ]) {
+    expect(docs).toContain(said);
+  }
+  const pages = [
+    ...new Bun.Glob("*.astro").scanSync(new URL("./src/pages", import.meta.url).pathname),
+  ];
+  expect(pages.sort()).toEqual(["404.astro", "docs.astro", "index.astro"]);
 });

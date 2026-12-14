@@ -1,5 +1,6 @@
 {
   "name": "tempra",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.4",
@@ -9,7 +10,8 @@
     "design",
     "editor",
     "app",
-    "admin"
+    "instance",
+    "create-tempra"
   ],
   "scripts": {
     "postinstall": "bun run --filter @tempra/app build",

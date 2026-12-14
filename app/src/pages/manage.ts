@@ -120,6 +120,24 @@ export interface MembersData {
   members: { handle: string; role: "read" | "write"; created: string }[];
   /** The owner's view only. */
   invitations?: { id: string; handle: string; role: "read" | "write"; expires: string }[];
+  /** The owner's view only: whether this instance mails invitations. */
+  mail?: boolean;
+}
+
+/**
+ * What Members says after an invitation: by handle, or by email (never saying whether the address
+ * has an account). Without mail the invitation is not emailed: it waits in the person's
+ * notifications for their next sign-in.
+ */
+export function memberInvitedWords(r: { sent: string; handle?: string }, mail: boolean): string {
+  if (r.sent === "invited") {
+    return mail
+      ? `Invited @${r.handle}. They accept it from their notifications.`
+      : `Invited @${r.handle}. This Tempra sends no email: they see the invitation in their notifications when they next sign in.`;
+  }
+  return mail
+    ? "If that address has a Tempra account, they will get the invitation."
+    : "If that address has a Tempra account, they see the invitation when they next sign in. This Tempra sends no email.";
 }
 
 export const ROLE_WORDS = { read: "Read and comment", write: "Read and write" } as const;

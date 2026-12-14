@@ -217,6 +217,8 @@ describe("sign-in links stay synchronous, retried once", () => {
       body: new URLSearchParams({ email: OWNER.email, next: "/" }),
     });
     expect(r.status).toBe(200);
+    // Sent after the answer (signin.ts), so an invited email answers as fast as an unknown one.
+    await s.settled();
     expect(s.outbox.at(-1)?.to).toBe(OWNER.email);
     expect(s.mailQueue).toHaveLength(0);
   });

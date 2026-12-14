@@ -20,20 +20,21 @@ const i = args.indexOf("--mode");
 if (args[i + 1]) process.env.TEMPRA_MODE = args[i + 1];
 // Imported after TEMPRA_MODE is set: it reads the config for that deployment.
 const {
-  accountsDb,
   applyMigrations,
   ensureEdgeRules,
   ensureEmailRouting,
   ensureQueues,
   ensureReadReplication,
+  resolveAccountsDb,
   WORKER_DIR,
 } = await import("./cf");
 const { PROPAGATION_DELAYS_MS, workerNotYetVisible } = await import("./cf-retry");
 
 if (!args.includes("--dry-run")) {
-  const db = accountsDb();
+  // By id from the config, or found (made if missing) by name for a database bound by name alone.
+  const db = await resolveAccountsDb();
   console.log(`D1 migrations for ${db.name} (${db.id}):`);
-  console.log((await applyMigrations()).trim());
+  console.log((await applyMigrations({}, db.id)).trim());
   // The Queues the Worker binds, made if missing (a Worker binding a missing Queue fails to deploy).
   await ensureQueues();
   // The account database's read replication, as the config sets it (TEMPRA-85).

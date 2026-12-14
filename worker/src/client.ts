@@ -249,7 +249,7 @@ export async function callStore(
       throw new StoreError(
         507,
         "storage_full",
-        `This library is at its storage limit of ${Math.round(limit / 1048576)} MB. Delete or move content to free space.`,
+        `This library is at this instance's storage limit of ${Math.round(limit / 1048576)} MB per library. Delete content to free space, or ask the instance's owner to raise the limit.`,
       );
     }
     await verifyBlobs(blobs, method, args);

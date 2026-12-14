@@ -21,6 +21,7 @@ import {
   type BlobStore,
   type CallFn,
   callStore,
+  grows,
   type LibraryClient,
   makeClient,
   recordingBlobStore,
@@ -28,6 +29,7 @@ import {
 import { routedDb, withD1Session } from "../src/d1session";
 import { callerOf, Presence, type PresenceMessage, readingOf } from "../src/feed";
 import { sha256Hex } from "../src/format/hash";
+import { defaultStorageMb, readLimitSettings, StorageLimit } from "../src/limits";
 import {
   d1SentLog,
   handleMailMessage,
@@ -36,7 +38,6 @@ import {
   queueOutbox,
 } from "../src/mail-queue";
 import { d1Notifications } from "../src/notify";
-import { Quota, QuotaCounter, quotaBackend, quotaGuarded } from "../src/quota";
 import type { RestoreRecord } from "../src/recovery";
 import { d1Sessions, SESSION_COOKIE } from "../src/session";
 import type { ReadSurface } from "../src/store/reads";
@@ -257,14 +258,35 @@ export const TOKENS: Record<string, TokenInfo> = {
 
 export const ORIGIN = "http://localhost";
 
+/** The instance's setup code in tests (TEMPRA-244, claim.ts). */
+export const SETUP_CODE = "test-setup-code-0123";
+
 export function setup(
   opts: {
-    /** The auth cache a deployment has (TEMPRA-84); off, every request asks D1. */ authCache?: boolean;
+    /** The auth cache a deployment has (TEMPRA-84); off, every request asks D1. */
+    authCache?: boolean;
+    /** A fresh instance nobody has claimed (TEMPRA-244); by default the demo owner has. */
+    unclaimed?: boolean;
+    /**
+     * Only the required parts (TEMPRA-245): no mailer and no mail queue, as without EMAIL; the
+     * harness never has limiters, @tempra, a render Worker or Images unless a test adds them.
+     */
+    minimal?: boolean;
+    /** Bindings and variables beside OAUTH_KV and SETUP_CODE (what `/api/v1/instance/parts` sees). */
+    env?: Record<string, unknown>;
   } = {},
 ) {
   const blobs = memoryBlobs();
-  /** Storage per library; tests lower it to see the limit. */
+  /**
+   * Storage per library; tests lower it to see the limit. Unset, it is the instance's, as the
+   * Library DO reads it (limits.ts StorageLimit), read afresh on every write.
+   */
   const limits = { storageBytes: undefined as number | undefined };
+  const storageLimit = new StorageLimit(
+    async () => (await readLimitSettings(d1)).storageMb,
+    () => defaultStorageMb((env as { LIBRARY_STORAGE_MB?: string }).LIBRARY_STORAGE_MB),
+    0,
+  );
   const stores = new Map<string, LibraryStore>();
   const calls = new Map<string, CallFn>();
   /**
@@ -282,7 +304,8 @@ export function setup(
       const hub = new Presence();
       c = async (method, args, caller) => {
         const result = await callStore(store, blobs, method, args, {
-          storageLimitBytes: limits.storageBytes,
+          storageLimitBytes:
+            limits.storageBytes ?? (grows(method, args) ? await storageLimit.bytes() : undefined),
           references: (hashes) => d1BlobRefs(d1).reference(doId, hashes, new Date()),
           reading: caller ? readingOf(caller) : null,
           rows,
@@ -330,6 +353,10 @@ export function setup(
     "INSERT INTO libraries (id, slug, owner, visibility, created, do_id) VALUES (?, ?, ?, 'private', ?, ?)",
     [LIB.id, LIB.slug, OWNER.id, now, LIB.do_id],
   );
+  // The demo library's owner is the instance's owner (TEMPRA-244), unless a test wants it fresh.
+  if (!opts.unclaimed) {
+    db.run("INSERT INTO instance (id, owner, claimed) VALUES (1, ?, ?)", [OWNER.id, now]);
+  }
   const authCache = opts.authCache ? new AuthCache() : undefined;
   const accounts = authCache ? invalidatingAccounts(d1Accounts(d1), authCache) : d1Accounts(d1);
   const sessions = d1Sessions(d1, Date.now, authCache);
@@ -389,37 +416,6 @@ export function setup(
    */
   const web = new Map<string, (init?: RequestInit) => Response | Promise<Response>>();
   const fetched: string[] = [];
-  /**
-   * The monthly quotas (TEMPRA-232) as the Worker runs them, with each account's object a
-   * QuotaCounter on bun:sqlite. Every count flushes at once, so tests see exact totals; `clock`
-   * moves the quotas' time (a month on, for the reset).
-   */
-  const clock = { now: () => Date.now() };
-  const counters = new Map<string, QuotaCounter>();
-  const counter = (account: string) => {
-    let c = counters.get(account);
-    if (!c) {
-      c = new QuotaCounter(bunSqlHandle());
-      counters.set(account, c);
-    }
-    const it = c;
-    return {
-      quotaAdd: async (month: string, add: { writes: number; requests: number }) =>
-        it.add(month, add),
-      quotaMark: async (month: string, keys: string[]) => it.mark(month, keys),
-    };
-  };
-  const quota = new Quota(
-    quotaBackend(d1, counter, queuedMail, notifications),
-    // With the auth cache, an isolate as deployed: the account's limits and storage kept a
-    // minute (REFRESH_MS), so a warm isolate asks D1 nothing for the quotas either.
-    {
-      origin: ORIGIN,
-      now: () => clock.now(),
-      flushMs: 0,
-      ...(opts.authCache ? {} : { refreshMs: 0 }),
-    },
-  );
   const deps: Deps = {
     fetch: async (url, init) => {
       fetched.push(url);
@@ -511,24 +507,24 @@ export function setup(
       }
       await d1BlobRefs(d1).forget(doId, new Date());
     },
-    mailer: {
-      async send(msg) {
-        outbox.push(msg);
-      },
-    },
-    outbox: queuedMail,
+    mailer: opts.minimal
+      ? null
+      : {
+          async send(msg) {
+            outbox.push(msg);
+          },
+        },
+    outbox: opts.minimal ? null : queuedMail,
     meter: (e) => usage.push(e),
     blobs: recordingBlobStore(blobs, d1BlobRefs(d1)),
-    quota,
-    library: (token, surface) =>
-      quotaGuarded(quota, token, clientFor(token.library.do_id, token, surface)),
+    library: (token, surface) => clientFor(token.library.do_id, token, surface),
     libraryByDoId: async (doId) =>
       db.query("SELECT 1 FROM libraries WHERE do_id = ?").get(doId) ? clientFor(doId) : null,
   };
   const worker = createWorker(() => deps);
   const kv = memoryKV();
-  // Tests sign up new accounts freely; sign-in tests set SIGNUP to try the other modes.
-  const env = { OAUTH_KV: kv, SIGNUP: "open" } as unknown as Env;
+  // The instance's setup code (TEMPRA-244): the demo owner has claimed it already.
+  const env = { ...opts.env, OAUTH_KV: kv, SETUP_CODE: SETUP_CODE } as unknown as Env;
   /** What requests left running after their response (ctx.waitUntil), for tests to await. */
   const waits: Promise<unknown>[] = [];
   const settled = async () => {
@@ -581,9 +577,11 @@ export function setup(
   /**
    * Another account: signed in, owning a library also named demo, with a write token for it
    * and a human: token. Nothing of theirs should ever reach the owner, or the other way round.
+   * Invited to the instance and allowed to create libraries (TEMPRA-244), as the owner would.
    */
   const stranger = async (email = "stranger@example.com") => {
     const user = await accounts.user(email);
+    await accounts.setMayCreateLibraries(user.id, true);
     const lib = await accounts.createLibrary("demo", user);
     clientFor(lib.do_id);
     const writer = await accounts.createToken({
@@ -636,9 +634,6 @@ export function setup(
     fetched,
     usage,
     limits,
-    quota,
-    clock,
-    counters,
     /** The account layer's D1 (bun:sqlite behind D1's API). */
     d1,
     /** Where each request's D1 session started, in order (TEMPRA-85). */
@@ -649,6 +644,8 @@ export function setup(
     presence,
     /** The cookie secret `app` sends. */
     ownerSession,
+    /** Requests with this session's cookie (`sessionFor`), or none. */
+    client,
     /** Awaits what requests left running after their responses. */
     settled,
   };

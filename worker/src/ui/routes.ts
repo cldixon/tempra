@@ -7,14 +7,13 @@ import { exportFormat, nightlyBundle } from "../export-bundle";
 import { basename, dirname } from "../format/paths";
 import { isRouteName } from "../handles";
 import { VARIANT_EDGES } from "../images";
-import { fromSite } from "../legal";
 import { mailKey } from "../mail-queue";
 import { renderMail } from "../mail-template";
 import { esc, messageBody, messagePage, type Onward, PAGE_HEADERS, page } from "../oauth/pages";
 import { fromThisSite } from "../origin";
 import { byteRange } from "../range";
 import { LINK_MINUTES, readCookie, SESSION_COOKIE } from "../session";
-import { devSignIn, signedIn, signedInTo } from "../signin";
+import { devSignIn, signedIn, signedInTo, toClaim } from "../signin";
 import { StoreError } from "../store/errors";
 import {
   type Authorized,
@@ -114,7 +113,7 @@ function errorPage(status: number, message: string, onward?: Onward): Response {
 function ui(
   deps: (env: Cloudflare.Env) => Deps,
   handler: (p: Page) => Promise<Response>,
-  signedOut?: (c: C, d: Deps) => Promise<Response> | null,
+  signedOut?: (c: C, d: Deps) => Promise<Response | null> | null,
 ) {
   return async (c: C) => {
     const owner = c.req.param("owner");
@@ -288,6 +287,16 @@ const ACCOUNT: Onward = { href: "/account", label: "Go to your account" };
  * person signs in (or up) with the new address by mistake. It shows the new address, which the
  * link's holder was sent, and never the account's current one unless that account is signed in.
  */
+/**
+ * The email-changed notice's last line: who to write to if the change was not theirs. That is the
+ * instance's owner, who can put the address back; the owner's own notice names nobody.
+ */
+export function emailChangedFoot(ownerEmail: string | null): string {
+  return ownerEmail
+    ? `Didn't change it? Write to ${ownerEmail}, who runs this Tempra.`
+    : "Didn't change it? This address no longer signs in to your account.";
+}
+
 function emailChangePage(
   t: string,
   link: { email: string; user: string | null } | null,
@@ -354,7 +363,7 @@ export function registerUiRoutes<E extends AppEnv>(
   const get = (
     path: string,
     handler: (p: Page) => Promise<Response>,
-    signedOut?: (c: C, d: Deps) => Promise<Response> | null,
+    signedOut?: (c: C, d: Deps) => Promise<Response | null> | null,
   ) => app.get(path, ui(deps, handler, signedOut) as never);
   /**
    * The SPA's shell, with the page's first API answers in it (TEMPRA-175, boot.ts): each made in
@@ -394,12 +403,20 @@ export function registerUiRoutes<E extends AppEnv>(
       }
       return shell(p);
     },
-    // Signed out, the root is the landing page (TEMPRA-276, legal.ts), when the site is bound.
-    (c, d) => (d.site ? fromSite(d.site, c.req.raw) : null),
+    // Signed out, the root is sign-in; while nobody owns the instance, the claim (TEMPRA-244).
+    async (_c, d) => ((await d.accounts.instance()).owner ? null : toClaim()),
   );
   for (const path of ["/welcome", "/agents", "/account", "/invitations"]) {
     get(path, shell);
   }
+  // The instance's settings (TEMPRA-323): its owner's alone; anyone else gets a 404, as the API
+  // under /api/v1/instance/ answers them.
+  get("/instance", async (p) => {
+    if ((await p.deps.accounts.instance()).owner !== p.user.id) {
+      throw new StoreError(404, "no_route", "No such route.");
+    }
+    return shell(p);
+  });
   // The design components' catalogue (TEMPRA-252), for local dev only: a 404 everywhere else,
   // before sign-in is asked for.
   app.get("/_dev/design", async (c, next) => {
@@ -627,6 +644,9 @@ export function registerUiRoutes<E extends AppEnv>(
       }
       const old = p.user.email;
       await p.deps.accounts.setEmail(p.user.id, link.email);
+      // Who to tell if it was not them: the person who runs this Tempra, unless that is them.
+      const { owner } = await p.deps.accounts.instance();
+      const runner = owner && owner !== p.user.id ? await p.deps.accounts.account(owner) : null;
       // Tell the old address, so a takeover does not go unnoticed.
       // Queued (TEMPRA-89): nobody waits on it, and it should reach the old address.
       await p.deps.outbox
@@ -639,7 +659,7 @@ export function registerUiRoutes<E extends AppEnv>(
           ...renderMail({
             headline: "Your email changed",
             line: `Your Tempra account now signs in with ${link.email}.`,
-            foot: "Didn't change it? Sign in with the new address and change it back, or write to hello@tempra.dev.",
+            foot: emailChangedFoot(runner?.email ?? null),
           }),
         })
         .catch((e) =>

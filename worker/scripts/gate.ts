@@ -3,13 +3,13 @@
  * the MCP smoke flow on a fresh, empty library.
  *
  * Starts the Worker with fresh local D1, R2 and DO state, seeds one library and write token per
- * sample bundle, imports each bundle as a tarball, exports it, and compares: same parsed
+ * sample bundle, claims the unclaimed instance in Chromium with its setup code (TEMPRA-244), imports each bundle as a tarball, exports it, and compares: same parsed
  * frontmatter (generated and verified included) and bodies, byte-identical attachments,
  * synthesized index.md and log.md ignored. Then checks every page and directory of each bundle
  * is the app's page and renders through the API (signed in by a dev magic link), drives the app in
  * Chromium (playwright-core; CHROME_PATH picks the binary), runs the nightly export through the Durable
- * Object into local R2, signs up a second user who must not see the first one's libraries
- * (v2 spec: Phases and gates, A1), has a fresh account sign up, connect over OAuth and write
+ * Object into local R2, brings in a second person by invitation who must not see the first one's
+ * libraries (v2 spec: Phases and gates, A1), has a fresh invited account connect over OAuth and write
  * (A2), and has three scripted agents work on one library at once (scripts/agents.ts), every
  * write reaching the change feed. Exits non-zero on any mismatch.
  *
@@ -39,7 +39,7 @@ import { readTar, writeTar } from "../src/util/tar";
 import { compareBundle } from "../test/compare";
 import { BUNDLES, loadBundle } from "../test/fixtures";
 import { formatReport, runAgents } from "./agents";
-import { d1Sql, WORKER_DIR } from "./cf";
+import { WORKER_DIR } from "./cf";
 // Every request the gate makes opens its own connection, never one cf dev may be closing as
 // idle (TEMPRA-186); its MCP clients are given the same fetch.
 import { localFetch as fetch } from "./local-fetch";
@@ -76,35 +76,48 @@ const base = `http://127.0.0.1:${port}`;
  */
 mkdirSync(join(WORKER_DIR, ".gate"), { recursive: true });
 const project = mkdtempSync(join(WORKER_DIR, ".gate", "run-"));
-for (const f of ["cloudflare.config.ts", "wrangler.config.ts", "package.json", "tsconfig.json"]) {
+for (const f of [
+  "cloudflare.config.ts",
+  "config.ts",
+  "wrangler.config.ts",
+  "package.json",
+  "tsconfig.json",
+]) {
   copyFileSync(join(WORKER_DIR, f), join(project, f));
 }
 for (const d of ["src", "migrations", "node_modules"]) {
   symlinkSync(join(WORKER_DIR, d), join(project, d));
 }
-writeFileSync(join(project, ".dev.vars"), "DEV_SIGNIN=1\nSIGNUP=open\nAGENT_MODEL=fake\n");
+/** The instance's setup code (TEMPRA-244): the gate claims it in the browser as dev@localhost. */
+const SETUP_CODE = "gate-setup-code";
+writeFileSync(
+  join(project, ".dev.vars"),
+  `DEV_SIGNIN=1\nSETUP_CODE=${SETUP_CODE}\nAGENT_MODEL=fake\n`,
+);
 const state = join(project, ".wrangler/state");
 
 console.log(`project: ${project}`);
 const tokens: ({ bundle: string } & Awaited<ReturnType<typeof seed>>)[] = [];
 for (const b of BUNDLES) {
-  tokens.push({ bundle: b, ...(await seed({ slug: b.replace(/_/g, "-"), persistTo: state })) });
+  tokens.push({
+    bundle: b,
+    ...(await seed({ slug: b.replace(/_/g, "-"), persistTo: state, claim: false })),
+  });
 }
-const mcpToken = (await seed({ slug: "mcp", actor: "claude-code/gate", persistTo: state })).token;
+const mcpToken = (
+  await seed({ slug: "mcp", actor: "claude-code/gate", persistTo: state, claim: false })
+).token;
 // Scripted agents (scripts/agents.ts): three tokens on one library, one actor each.
 const agentTokens = [];
 for (let i = 1; i <= 3; i++) {
   agentTokens.push(
-    await seed({ slug: "agents", actor: `claude-code/agent-${i}`, persistTo: state }),
+    await seed({ slug: "agents", actor: `claude-code/agent-${i}`, persistTo: state, claim: false }),
   );
 }
 
-// The managed agent on for the seeded account (TEMPRA-222), on the scripted stand-in model that
-// the gate's .dev.vars names, before cf dev opens the database.
-await d1Sql(`UPDATE users SET limits = '{"agent_daily_usd":5}' WHERE id = 'user_dev'`, {
-  local: true,
-  persistTo: state,
-});
+// The managed agent (TEMPRA-222) is on with the scripted stand-in model that the gate's
+// .dev.vars names (TEMPRA-244: on whenever there is a model, under the instance's daily cap).
+// Nobody owns the instance yet: the gate claims it in the browser first.
 
 // Its own process group, so stopping it stops wrangler and workerd beneath it too (they share
 // its stderr, which ends only when all of them have).
@@ -2378,10 +2391,14 @@ async function browserRenders(
             v.pause();
             done({ t: v.currentTime, w: v.videoWidth, error: v.error?.code ?? null });
           };
-          v.play().then(
-            () => setTimeout(after, 500),
-            () => done({ t: 0, w: v.videoWidth, error: v.error?.code ?? -1 }),
-          );
+          // Playing has begun once the time moves: on a slow runner that can take longer than
+          // any fixed wait, so poll for it, up to 5 s.
+          const started = Date.now();
+          const moved = () => {
+            if (v.currentTime > 0 || v.error || Date.now() - started > 5000) after();
+            else setTimeout(moved, 50);
+          };
+          v.play().then(moved, () => done({ t: 0, w: v.videoWidth, error: v.error?.code ?? -1 }));
         });
       const played = await video.evaluate(plays);
       if (!(played.t > 0) || played.w !== 64) {
@@ -5116,6 +5133,26 @@ async function managedAgent(owner: string, slug: string, token: string): Promise
 }
 
 /**
+ * An empty page for a panel's host, served from loopback by a server of its own (another origin
+ * than cf dev's). Not `setContent` on about:blank: Chrome 158 dies there when a sandboxed srcdoc
+ * iframe is added (site_instance_impl.cc, "Check failed: has_site_"), which the host does. And
+ * not a routed URL: a page Playwright answers has no loopback address, so Chrome refuses the
+ * panel's requests to 127.0.0.1 (local network access).
+ */
+let hostServer: ReturnType<typeof Bun.serve> | null = null;
+async function openHostPage(page: import("playwright-core").Page) {
+  hostServer ??= Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () =>
+      new Response("<!doctype html><html><body></body></html>", {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }),
+  });
+  await page.goto(`http://localhost:${hostServer.port}/`);
+}
+
+/**
  * The upload panel (TEMPRA-200): reads the panel and calls prepare_upload over MCP as an agent's
  * host does, then drives the panel in Chromium from a host made of ext-apps' AppBridge
  * (scripts/panel-host.ts), in a sandboxed iframe under the CSP its `_meta.ui` declares: the
@@ -5170,7 +5207,7 @@ async function uploadPanel(token: string): Promise<string[]> {
     shots ? page.screenshot({ path: `${shots}/${name}.png` }) : Promise.resolve();
   try {
     await step("the host draws the panel with the prepared upload", async () => {
-      await page.setContent(`<!doctype html><html><body></body></html>`);
+      await openHostPage(page);
       await page.addScriptTag({ content: hostCode, type: "module" });
       await page.waitForFunction('typeof window.startPanel === "function"');
       const call = [html, csp, args, result].map((v) => JSON.stringify(v)).join(", ");
@@ -5314,7 +5351,7 @@ async function pagePanel(token: string): Promise<string[]> {
   try {
     await step("the host draws the page as the app does: head, image, diagram, Inter", async () => {
       await page.setViewportSize({ width: 900, height: 1000 });
-      await page.setContent("<!doctype html><html><body></body></html>");
+      await openHostPage(page);
       await page.addScriptTag({ content: hostCode, type: "module" });
       await page.waitForFunction('typeof window.startPanel === "function"');
       const frame = { title: "Page panel", width: 760, height: 900 };
@@ -5416,12 +5453,226 @@ async function restoreUnavailable(owner: string, slug: string): Promise<string[]
 }
 
 /**
- * Two accounts cannot see each other (v2 spec: Tenancy): a second user signs up, creates a
- * library with a name the first already uses, and neither reaches the other's.
+ * Claiming the instance (TEMPRA-244), in the browser: signed out, / and /sign-in go to /claim; a
+ * wrong setup code is refused; the right one with dev@localhost (the seeded account) makes it the
+ * owner, signed in and on the library list; then /claim says it is claimed and sign-in is sign-in.
+ * Returns the owner's session cookie for the rest of the gate.
+ */
+async function claimInstance(): Promise<{ cookie: string; problems: string[] }> {
+  const b = await openBrowser();
+  if (typeof b === "string") return { cookie: "", problems: [b] };
+  const { page, step, problems } = b;
+  let cookie = "";
+  try {
+    await step("signed out on an unclaimed instance, / and /sign-in open /claim", async () => {
+      for (const path of ["/", "/sign-in"]) {
+        await page.goto(`${base}${path}`);
+        await page.waitForURL(`${base}/claim`);
+      }
+      await page.getByRole("heading", { level: 1, name: "Claim this Tempra" }).waitFor();
+    });
+    await step("a wrong setup code is refused", async () => {
+      await page.getByLabel("Setup code").fill("not-the-code");
+      await page.getByLabel("Your email").fill("dev@localhost");
+      await page.getByRole("button", { name: "Claim" }).click();
+      await page.getByText("That setup code is not right.").waitFor();
+      // The refusal is a 400 page on purpose: not one of the browser's problems.
+      const meant = problems.indexOf("400 /claim");
+      if (meant >= 0) problems.splice(meant, 1);
+    });
+    await step("the setup code and an email claim it, signed in as its owner", async () => {
+      await page.getByLabel("Setup code").fill(SETUP_CODE);
+      await page.getByLabel("Your email").fill("dev@localhost");
+      await page.getByRole("button", { name: "Claim" }).click();
+      // The seeded account has libraries, so first run is the library list.
+      await page.waitForURL(`${base}/`);
+      await page.getByRole("heading", { level: 1, name: "Libraries" }).waitFor({ timeout: 15_000 });
+      cookie = await b.cookie();
+      const me = (await (await apiAs(cookie, "/api/v1/me")).json()) as {
+        handle?: string;
+        owner?: boolean;
+      };
+      if (me.handle !== "dev" || me.owner !== true) {
+        throw new Error(`/api/v1/me after the claim: ${JSON.stringify(me)}`);
+      }
+    });
+    await step("claimed: /claim says so, and sign-in is sign-in", async () => {
+      const again = await fetch(`${base}/claim`);
+      if (!(await again.text()).includes("Already claimed")) throw new Error("/claim still asks");
+      const signIn = await fetch(`${base}/sign-in`, { redirect: "manual" });
+      if (signIn.status !== 200) throw new Error(`/sign-in answers ${signIn.status}`);
+    });
+  } finally {
+    await b.close();
+  }
+  return { cookie, problems };
+}
+
+/**
+ * The owner brings a new person in (TEMPRA-244: no sign-up): an email invitation to one of the
+ * owner's libraries makes the account, so it may sign in; with `create`, the owner also lets it
+ * create libraries.
+ */
+async function bringIn(email: string, create: boolean): Promise<string[]> {
+  const problems: string[] = [];
+  const invited = await apiAs(devCookie, "/api/v1/libraries/dev/mcp/invitations", "POST", {
+    to: email,
+    role: "read",
+  });
+  if (invited.status !== 202) problems.push(`the owner invites ${email}: ${invited.status}`);
+  const handle = email.split("@")[0];
+  // The account stays once made; the invitation itself is withdrawn, so the flows that follow
+  // see only the invitations they send.
+  const members = (await (await apiAs(devCookie, "/api/v1/libraries/dev/mcp/members")).json()) as {
+    invitations?: { id: string; handle: string }[];
+  };
+  const pending = members.invitations?.find((i) => i.handle === handle);
+  if (!pending) problems.push(`the owner's invitation to ${email} is not pending`);
+  else {
+    const withdrawn = await apiAs(
+      devCookie,
+      `/api/v1/libraries/dev/mcp/invitations/${pending.id}`,
+      "DELETE",
+    );
+    if (withdrawn.status !== 204)
+      problems.push(`withdraw ${email}'s invitation: ${withdrawn.status}`);
+  }
+  if (create) {
+    const allowed = await apiAs(devCookie, `/api/v1/instance/people/${handle}`, "PUT", {
+      create_libraries: true,
+    });
+    if (allowed.status !== 200) problems.push(`the owner allows ${handle}: ${allowed.status}`);
+  }
+  return problems;
+}
+
+/**
+ * What a stranger sees of the instance (tempra-dev `service/accounts.md`): the sign-in page says
+ * it is a private Tempra instance by invitation, names nobody on it, and is kept out of search
+ * engines (the page, its headers and robots.txt, a static asset cf dev serves).
+ */
+async function privateToStrangers(): Promise<string[]> {
+  const problems: string[] = [];
+  const page = await fetch(`${base}/sign-in`, { redirect: "manual" });
+  const html = await page.text();
+  if (page.status !== 200 || !html.includes("This is a private Tempra instance.")) {
+    problems.push(`signed-out /sign-in: ${page.status}, not the private instance's page`);
+  }
+  if (html.includes("dev@localhost") || html.includes('"dev"')) {
+    problems.push("signed-out /sign-in names the owner");
+  }
+  if (page.headers.get("X-Robots-Tag") !== "noindex") problems.push("/sign-in is not noindex");
+  const robots = await fetch(`${base}/robots.txt`);
+  const said = await robots.text();
+  if (robots.status !== 200 || !said.includes("Disallow: /")) {
+    problems.push(`/robots.txt: ${robots.status} ${JSON.stringify(said.slice(0, 80))}`);
+  }
+  return problems;
+}
+
+/**
+ * Sign-in through Cloudflare Access (TEMPRA-246). With email sign-in the Access path is a 404.
+ * Then the same instance again with SIGNIN=access in its .dev.vars: `/sign-in` sends the browser
+ * to the Access path, where local dev's form stands in for Access; an account the owner brought
+ * in is signed in, a stranger is told the email has no invitation, and signing out ends the
+ * session. Stops the gate's first cf dev, so it runs last.
+ */
+async function accessSignIn(): Promise<string[]> {
+  const problems: string[] = [];
+  const ACCESS = "/sign-in/access";
+  const off = await fetch(`${base}${ACCESS}`, { redirect: "manual" });
+  if (off.status !== 404) problems.push(`with email sign-in, ${ACCESS} answers ${off.status}`);
+  problems.push(...(await privateToStrangers()));
+  problems.push(...(await bringIn("access@localhost", false)));
+
+  stopDev();
+  await dev.exited;
+  writeFileSync(
+    join(project, ".dev.vars"),
+    `DEV_SIGNIN=1\nSETUP_CODE=${SETUP_CODE}\nAGENT_MODEL=fake\nSIGNIN=access\n`,
+  );
+  const again = Bun.spawn(["bunx", "cf", "dev", "--port", String(port)], {
+    detached: true,
+    cwd: project,
+    env: { ...process.env, CF_SEND_TELEMETRY: "false", CI: "1" },
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  try {
+    await waitForHealth();
+    const sent = await fetch(`${base}/sign-in?next=%2Fagents`, { redirect: "manual" });
+    const to = sent.headers.get("Location");
+    if (sent.status !== 303 || to !== `${ACCESS}?next=%2Fagents`) {
+      problems.push(`/sign-in in access mode: ${sent.status} to ${to}`);
+    }
+    const form = await fetch(`${base}${ACCESS}?next=%2Fagents`, { redirect: "manual" });
+    if (form.status !== 200 || !(await form.text()).includes(`action="${ACCESS}"`)) {
+      problems.push(`${ACCESS} on loopback without a token: ${form.status}, no dev form`);
+    }
+    const enter = (email: string) =>
+      fetch(`${base}${ACCESS}`, {
+        method: "POST",
+        headers: { Origin: base },
+        body: new URLSearchParams({ email, next: "/agents" }),
+        redirect: "manual",
+      });
+    const invited = await enter("access@localhost");
+    const sessionOf = (r: Response) =>
+      r.headers
+        .getSetCookie()
+        .find((c) => c.startsWith("__Host-tempra_session="))
+        ?.split(";")[0] ?? "";
+    const cookie = sessionOf(invited);
+    if (invited.status !== 303 || invited.headers.get("Location") !== "/agents" || !cookie) {
+      problems.push(`an invited person through the Access path: ${invited.status}`);
+    } else {
+      const me = (await (await apiAs(cookie, "/api/v1/me")).json()) as { handle?: string };
+      if (me.handle !== "access") problems.push(`signed in as ${JSON.stringify(me)}`);
+      const out = await fetch(`${base}/sign-out`, {
+        method: "POST",
+        headers: { Origin: base, Cookie: cookie },
+        redirect: "manual",
+      });
+      if (out.status !== 303) problems.push(`/sign-out in access mode: ${out.status}`);
+      const after = await apiAs(cookie, "/api/v1/me");
+      if (after.status !== 401) problems.push(`the session after sign-out: ${after.status}`);
+    }
+    const stranger = await enter("nobody@localhost");
+    const said = await stranger.text();
+    if (stranger.status !== 403 || !said.includes("has no invitation to this private Tempra")) {
+      problems.push(`a stranger through the Access path: ${stranger.status}`);
+    }
+    if (said.includes("dev@localhost") || said.includes("access@localhost")) {
+      problems.push("a stranger's refusal names someone on the instance");
+    }
+    if (sessionOf(stranger)) problems.push("a stranger was given a session");
+  } finally {
+    try {
+      process.kill(-again.pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+    await again.exited;
+  }
+  return problems;
+}
+
+/**
+ * Two accounts cannot see each other (v2 spec: Tenancy): a second person, brought in by the
+ * owner's invitation (TEMPRA-244), may create a library only once the owner allows it, creates
+ * one with a name the first already uses, and neither reaches the other's.
  */
 async function strangers(owner: string, slug: string, token: string): Promise<string[]> {
-  const problems: string[] = [];
+  const problems: string[] = await bringIn("stranger@localhost", false);
   const cookie = await signIn("stranger@localhost");
+  const refused = await apiAs(cookie, "/api/v1/libraries", "POST", { slug });
+  if (refused.status !== 403) {
+    problems.push(`stranger creates ${slug} before the owner allows it: ${refused.status}`);
+  }
+  const allowed = await apiAs(devCookie, "/api/v1/instance/people/stranger", "PUT", {
+    create_libraries: true,
+  });
+  if (allowed.status !== 200) problems.push(`the owner allows the stranger: ${allowed.status}`);
   const created = await apiAs(cookie, "/api/v1/libraries", "POST", { slug });
   const theirs = (await created.json().catch(() => null)) as { owner?: string } | null;
   if (created.status !== 201 || theirs?.owner !== "stranger") {
@@ -5583,7 +5834,8 @@ async function oauthConnect(
 }
 
 /**
- * A fresh account's first run (v2 spec: Phases and gates, A2), in the browser: sign up, the
+ * A fresh account's first run (v2 spec: Phases and gates, A2), in the browser: brought in by the
+ * owner's invitation and allowed to create libraries (TEMPRA-244), it signs in, the
  * welcome page, then connect an MCP client through OAuth with PKCE, as Claude Code would, and
  * write through MCP; the open Connect page turns to the agent's write live. Then the account's
  * pages (Agents: the connected app and tokens, account, work queue, import and export, recovery) work, and
@@ -5631,6 +5883,7 @@ async function freshAccountConnects(): Promise<string[]> {
   if (typeof b === "string") return [b];
   const { page, step, problems } = b;
   try {
+    problems.push(...(await bringIn("newcomer@localhost", true)));
     await b.signInAs("newcomer@localhost", "/");
     await page.waitForURL(`${base}/welcome`);
     await page.getByRole("heading", { level: 1, name: "Welcome" }).waitFor({ timeout: 15_000 });
@@ -5993,6 +6246,131 @@ async function freshAccountConnects(): Promise<string[]> {
 }
 
 /**
+ * The instance's settings (TEMPRA-323): the owner opens them from the avatar's menu, invites an
+ * email, sees the invited person among the people once they signed in, lets them create
+ * libraries and removes them; the page passes axe. A member is not offered the page, and the
+ * page and its API refuse them.
+ */
+async function instanceSettings(): Promise<string[]> {
+  const b = await openBrowser();
+  if (typeof b === "string") return [b];
+  const { page, step, problems, context } = b;
+  const guest = "guest@localhost";
+  // The optional parts' route (TEMPRA-245) may not be there: the page then leaves the list out.
+  b.expect404("/api/v1/instance/parts");
+  try {
+    await b.signInAs("dev@localhost", "/agents");
+    await page.getByRole("heading", { level: 1, name: "Agents" }).waitFor({ timeout: 15_000 });
+    await step("the owner opens Instance from the avatar's menu", async () => {
+      await page.getByRole("button", { name: "Account menu" }).click();
+      await page.locator(".menu-list").getByRole("link", { name: "Instance", exact: true }).click();
+      await page.waitForURL(`${base}/instance`, { timeout: 15_000 });
+      await page.getByRole("heading", { level: 2, name: "People" }).waitFor({ timeout: 15_000 });
+      await page.getByRole("heading", { level: 2, name: "Instance" }).waitFor();
+      await page.getByText("Sign-in: Email links").waitFor();
+      // The sidebar of the settings names it too.
+      await page.locator(".ws-sidebar").getByRole("link", { name: "Instance" }).waitFor();
+    });
+    await step("the owner invites an email; it is listed as invited", async () => {
+      await page.locator('form input[name="email"]').fill(guest);
+      await page.getByRole("button", { name: "Invite", exact: true }).click();
+      await page.getByText(`Invited ${guest}.`).waitFor({ timeout: 15_000 });
+      await page.locator("ul.invited li", { hasText: guest }).waitFor();
+    });
+    let guestCookie = "";
+    const handle = guest.split("@")[0] ?? "";
+    await step("once they sign in, the owner lets them create libraries", async () => {
+      guestCookie = await signIn(guest);
+      await page.reload();
+      const row = page.locator("table.people tr", { hasText: `@${handle}` });
+      await row.waitFor({ timeout: 15_000 });
+      if ((await page.locator("ul.invited li", { hasText: guest }).count()) > 0) {
+        throw new Error(`${guest} is still listed as invited`);
+      }
+      const box = row.getByRole("checkbox", { name: `@${handle} may create libraries` });
+      if (await box.isChecked())
+        throw new Error("creating libraries is on before the owner allows it");
+      // The switch shows what is saved, so it turns on once the server says it held.
+      await box.click();
+      await page.getByText(`@${handle} may create libraries.`).waitFor({ timeout: 15_000 });
+      for (let i = 0; i < 30 && !(await box.isChecked()); i++) await page.waitForTimeout(500);
+      if (!(await box.isChecked())) throw new Error("the switch did not turn on");
+      const me = (await (await apiAs(guestCookie, "/api/v1/me")).json()) as {
+        create_libraries?: boolean;
+        owner?: boolean;
+      };
+      if (me.create_libraries !== true || me.owner !== false) {
+        throw new Error(`the guest's /api/v1/me: ${JSON.stringify(me)}`);
+      }
+    });
+    await step(
+      "a member is not offered the page, and the page and its API refuse them",
+      async () => {
+        for (const [path, method, body] of [
+          ["/api/v1/instance", "GET"],
+          ["/api/v1/instance/people", "GET"],
+          ["/api/v1/instance/invites", "POST", { email: "x@localhost" }],
+          [`/api/v1/instance/people/${handle}`, "PUT", { create_libraries: true }],
+          ["/api/v1/instance/people/dev", "DELETE"],
+        ] as const) {
+          const r = await apiAs(guestCookie, path, method, body);
+          if (r.status !== 404) problems.push(`a member's ${method} ${path}: ${r.status}`);
+        }
+        const shell = await ui(
+          `${base}/instance`,
+          { headers: { Accept: "text/html" } },
+          guestCookie,
+        );
+        if (shell.status !== 404) problems.push(`a member's /instance: ${shell.status}`);
+        const asOwner = await context.cookies();
+        await context.clearCookies();
+        await b.signInAs(guest, "/agents");
+        await page.getByRole("heading", { level: 1, name: "Agents" }).waitFor({ timeout: 15_000 });
+        await page.getByRole("button", { name: "Account menu" }).click();
+        await page
+          .locator(".menu-list")
+          .getByRole("link", { name: "Agents", exact: true })
+          .waitFor();
+        if (
+          (await page.locator(".menu-list").getByRole("link", { name: "Instance" }).count()) > 0
+        ) {
+          throw new Error("the member's avatar menu offers Instance");
+        }
+        if (
+          (await page.locator(".ws-sidebar").getByRole("link", { name: "Instance" }).count()) > 0
+        ) {
+          throw new Error("the member's settings sidebar offers Instance");
+        }
+        await page.keyboard.press("Escape");
+        await context.clearCookies();
+        await context.addCookies(asOwner);
+      },
+    );
+    await step("the instance's settings pass axe, light and dark", async () => {
+      const ready = () =>
+        page.getByRole("heading", { level: 2, name: "People" }).waitFor({ timeout: 15_000 });
+      const found = await axePages(page, [
+        { name: "instance (light)", url: `${base}/instance`, ready },
+        { name: "instance (dark)", url: `${base}/instance`, ready, dark: true },
+      ]);
+      if (found.length > 0) throw new Error(found.join("; "));
+    });
+    await step("the owner removes the person; their session ends", async () => {
+      await page.goto(`${base}/instance`);
+      const row = page.locator("table.people tr", { hasText: `@${handle}` });
+      await row.getByRole("button", { name: "Remove…" }).click();
+      await page.locator("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByText(`Removed @${handle}.`).waitFor({ timeout: 15_000 });
+      const me = await apiAs(guestCookie, "/api/v1/me");
+      if (me.status !== 401) throw new Error(`the removed person's session: ${me.status}`);
+    });
+    return problems;
+  } finally {
+    await b.close();
+  }
+}
+
+/**
  * The per-account cap on open feed sockets (TEMPRA-80), end to end: one account's token opens
  * sockets until one is refused, which must be with FEED_FULL, at the cap at most (sockets the
  * gate's own browsers and agents still hold count, and a close's release may still be on its way).
@@ -6041,7 +6419,13 @@ async function feedCap(owner: string, slug: string, token: string): Promise<stri
 let failed = false;
 try {
   await waitForHealth();
-  devCookie = await signIn("dev@localhost");
+  const claimed = await claimInstance().catch((e) => ({ cookie: "", problems: [String(e)] }));
+  console.log(
+    `${claimed.problems.length === 0 ? "PASS" : "FAIL"} the instance is claimed in the browser with its setup code`,
+  );
+  for (const p of claimed.problems) console.log(`  - ${p}`);
+  if (claimed.problems.length > 0) failed = true;
+  devCookie = claimed.cookie || (await signIn("dev@localhost"));
   for (const t of tokens) {
     const headers = { Authorization: `Bearer ${t.token}` };
     const lib = `${base}/api/v1/libraries/${t.owner}/${t.slug}`;
@@ -6141,10 +6525,16 @@ try {
   // gate's: the checks after it still run.
   const fresh = await freshAccountConnects().catch((e) => [String(e)]);
   console.log(
-    `${fresh.length === 0 ? "PASS" : "FAIL"} a fresh account signs up, connects over OAuth, writes, uses its pages, deletes`,
+    `${fresh.length === 0 ? "PASS" : "FAIL"} an invited account's first run: connects over OAuth, writes, uses its pages, deletes`,
   );
   for (const p of fresh) console.log(`  - ${p}`);
   if (fresh.length > 0) failed = true;
+  const owned = await instanceSettings().catch((e) => [String(e)]);
+  console.log(
+    `${owned.length === 0 ? "PASS" : "FAIL"} the owner's instance settings: invite, may create libraries, remove; refused to a member`,
+  );
+  for (const p of owned) console.log(`  - ${p}`);
+  if (owned.length > 0) failed = true;
   // The daily blob sweep and digest (v2 spec: A3), run through cf dev's scheduled handler; its
   // recounts go through the local queue (TEMPRA-81) until the sweep is no longer held.
   const sweepProblems = await blobSweep();
@@ -6191,6 +6581,13 @@ try {
   );
   for (const p of cap) console.log(`  - ${p}`);
   if (cap.length > 0) failed = true;
+  // Restarts cf dev with SIGNIN=access: nothing runs against the first one after this.
+  const access = await accessSignIn().catch((e) => [String(e)]);
+  console.log(
+    `${access.length === 0 ? "PASS" : "FAIL"} sign-in through the Access path: the invited come in, a stranger does not`,
+  );
+  for (const p of access) console.log(`  - ${p}`);
+  if (access.length > 0) failed = true;
 } catch (e) {
   failed = true;
   console.error(e);

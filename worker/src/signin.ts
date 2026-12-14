@@ -1,8 +1,8 @@
 import type { Context, Hono } from "hono";
-import { type SignupMode, signupMode, type User } from "./accounts";
+import type { User } from "./accounts";
 import type { Deps } from "./app";
-import { LEGAL } from "./legal";
-import { mailKey, sendNow } from "./mail-queue";
+import { EMAIL } from "./claim-owner";
+import { sendNow } from "./mail-queue";
 import { renderMail } from "./mail-template";
 import {
   alertNotice,
@@ -28,7 +28,9 @@ import type { Found } from "./tenancy";
 /**
  * Sign-in for the UI (v2 spec: Accounts and sign-in): email magic links, each with a code to type
  * on the device that asked (TEMPRA-188), and session cookies.
- * Who may get a link is the deployment's SIGNUP mode (v2 spec: A4): open, invite or closed.
+ * Only an account, which an invitation to a library makes, or an email on the invite list is sent
+ * a link (TEMPRA-244): there is no sign-up and no waitlist. Before anyone has claimed the instance
+ * with its setup code, sign-in sends people to /claim (claim.ts).
  */
 
 export interface Mailer {
@@ -128,55 +130,6 @@ export async function sendLink(
   }
 }
 
-/**
- * Runs work after the response when the platform allows (so the sign-in page answers in the
- * same time whatever the email is), otherwise now. Failures are logged, never shown.
- */
-function afterResponse(c: C, work: Promise<unknown>) {
-  const logged = work.catch((e) => console.error(JSON.stringify({ after_response: String(e) })));
-  try {
-    c.executionCtx.waitUntil(logged);
-  } catch {
-    // No execution context (tests): the promise already runs; nothing waits on it.
-  }
-}
-
-/** The operator's email (Worker secret OPERATOR_EMAIL), normalized like sign-in emails. */
-export const operatorEmail = (env: Cloudflare.Env) =>
-  env.OPERATOR_EMAIL?.trim().toLowerCase() || null;
-
-/**
- * Tells the operator a new email joined the waitlist (v2 spec: Accounts, The waitlist), in the
- * mail template, its button to the admin portal's People page (ADMIN_ORIGIN, its `/`), or the
- * app's /waitlist where a deployment has no portal (TEMPRA-287).
- */
-async function notifyOperator(env: Cloudflare.Env, d: Deps, email: string, origin: string) {
-  const to = operatorEmail(env);
-  if (!to || !d.outbox) return;
-  await d.outbox.send({
-    key: mailKey("waitlist-notice", email),
-    kind: "operator",
-    account: to,
-    to,
-    subject: `Tempra waitlist: ${email}`,
-    ...operatorNotice(email, (env as { ADMIN_ORIGIN?: string }).ADMIN_ORIGIN, origin),
-  });
-}
-
-/** The operator's notice's words: who asked, and one button to where they are approved. */
-export function operatorNotice(email: string, portal: string | undefined, origin: string) {
-  return renderMail({
-    headline: `${email} asked to join`,
-    line: portal
-      ? "Approve or dismiss on the admin portal's People page."
-      : "Approve or dismiss on the waitlist.",
-    button: portal
-      ? { label: "Open People", href: `${portal.replace(/\/+$/, "")}/` }
-      : { label: "Open the waitlist", href: `${origin}/waitlist` },
-    foot: "One notice per new email, at most 10 a day.",
-  });
-}
-
 /** A server-rendered page with the strict headers sign-in uses: no script, no framing, no cache. */
 export function html(
   body: string,
@@ -191,47 +144,60 @@ export function html(
   });
 }
 
+/** The request's `waitUntil`, where it has one (not under Hono's own test client). */
+function afterResponse(c: C): ((p: Promise<unknown>) => void) | null {
+  try {
+    const ctx = c.executionCtx;
+    return (p) => ctx.waitUntil(p);
+  } catch {
+    return null;
+  }
+}
+
 function sameOrigin(c: C): boolean {
   return fromThisSite(c.req.raw);
 }
 
-export const EMAIL = /^[^\s@]+@[^\s@]+$/;
+/** An email address's shape (claim-owner.ts, which the claim shares with the instance CLI). */
+export { EMAIL };
+
+/** Where everyone goes while the instance has no owner (claim.ts). */
+export const toClaim = () =>
+  new Response(null, { status: 302, headers: { Location: "/claim", "Cache-Control": "no-store" } });
 
 const SIGN_IN = { href: "/sign-in", label: "Go to sign in" };
 
 /**
- * The one way in (TEMPRA-284, TEMPRA-287, tempra-dev `decisions/one-way-in.md`): "Sign in to
- * Tempra" for signing in and joining the waitlist alike, with no "Join" anywhere; while closed,
- * when nobody new can join, plain "Sign in". Its title, lead and button by mode.
+ * The one way in (TEMPRA-284, TEMPRA-287, tempra-dev `decisions/one-way-in.md`), and all a
+ * stranger sees of an instance: a private Tempra, by invitation from its owner. It names no owner,
+ * member, library or title, and offers no way to ask for access.
  */
-function wayIn(mode: SignupMode): { title: string; lead: string; button: string } {
-  if (mode === "closed") {
-    return {
-      title: "Sign in",
-      lead: "We'll email you a link and a code. Tempra is not taking new accounts.",
-      button: "Email me a link",
-    };
-  }
-  return {
-    title: "Sign in to Tempra",
-    lead:
-      mode === "open"
-        ? "Enter your email. We'll send you a sign-in link and code. If you're new, it sets up your account."
-        : "Enter your email. We'll send you a sign-in link and code, or, if you're new, add you to the waitlist.",
-    button: "Continue",
-  };
-}
+const SIGN_IN_TITLE = "Sign in";
 
-function signInForm(next: string, mode: SignupMode, opts: { email?: string; error?: string } = {}) {
+/** The sign-in page's lead: what this is, and how anyone gets in. */
+export const PRIVATE_LEAD =
+  "This is a private Tempra instance. Access is by invitation from its owner.";
+
+/**
+ * The refusal once a stranger has proved an email (here and access-signin.ts): only that the
+ * email has no invitation, and where invitations come from; never who that is.
+ */
+export const NOT_INVITED = {
+  title: "No invitation",
+  message: (email: string) =>
+    `${email} has no invitation to this private Tempra instance. Invitations come from its owner.`,
+};
+
+function signInForm(next: string, opts: { email?: string; error?: string } = {}) {
   const err = opts.error ? alertNotice("email-error", opts.error) : "";
-  const way = wayIn(mode);
-  return `<h1>${way.title}</h1>
-<p class="public-lead">${way.lead}</p>
+  return `<h1>${SIGN_IN_TITLE}</h1>
+<p class="public-lead">${PRIVATE_LEAD}</p>
+<p>Enter the email you were invited with, and we'll send you a sign-in link and code.</p>
 ${err}<form method="post" action="/sign-in" class="stack">
 <input type="hidden" name="next" value="${esc(next)}">
 <label class="field">Email
 <input id="email" name="email" type="text" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" required autofocus value="${esc(opts.email ?? "")}"${invalid("email-error", !!opts.error)}></label>
-<p><button class="primary" type="submit">${way.button}</button></p></form>`;
+<p><button class="primary" type="submit">Continue</button></p></form>`;
 }
 
 const notSetUp = () =>
@@ -309,23 +275,16 @@ async function mailSignInLink(
 
 /**
  * "Check your email" after `/sign-in`: what was sent, and the code field (TEMPRA-188), the email
- * carried in the form, for finishing here when the email is read on another device. Under
- * `invite` its words cover a sign-in link and the waitlist's note alike, so it never says which
- * (TEMPRA-284, TEMPRA-287); they hold for someone already on the list, who is sent nothing new.
+ * carried in the form, for finishing here when the email is read on another device. Its words
+ * hold whether or not anything was sent, so it never says which (TEMPRA-284, TEMPRA-244).
  */
 function checkEmail(
   email: string,
   next: string,
-  mode: SignupMode,
   opts: { error?: string; shown?: string; code?: string } = {},
 ) {
   const to = `<strong>${esc(email)}</strong>`;
-  const lead =
-    mode === "open"
-      ? `We've sent an email to ${to}.<br>It has a sign-in link and a code.`
-      : mode === "invite"
-        ? `We've sent an email to ${to}.<br>It has a sign-in link and a code, or tells you what's next.`
-        : `If ${to} can sign in here, we've sent it an email.<br>It has a sign-in link and a code.`;
+  const lead = `If ${to} can sign in here, we've sent it an email.<br>It has a sign-in link and a code.`;
   const err = opts.error ? alertNotice("code-error", opts.error) : "";
   return `<h1>Check your email</h1>
 <p class="public-lead">${lead}</p>
@@ -349,54 +308,19 @@ const couldNotSend = (back: string) =>
   );
 
 /**
- * Puts a new email on the waitlist (TEMPRA-125): tells it so, once, and the operator (at most 10
- * a day). Run after the response.
- */
-async function joinWaitlist(c: C, d: Deps, email: string) {
-  const joined = await d.accounts.joinWaitlist(email, c.req.header("CF-Connecting-IP") ?? null);
-  if (joined.added) await welcomeToWaitlist(c, d, email);
-  if (joined.notify) await notifyOperator(c.env, d, email, new URL(c.req.url).origin);
-}
-
-/** Tells a new waitlisted email it is on the list, once (TEMPRA-125), in the mail template. */
-async function welcomeToWaitlist(c: C, d: Deps, email: string) {
-  if (!d.outbox) return;
-  await d.outbox.send({
-    key: mailKey("waitlist-welcome", email),
-    kind: "waitlist",
-    account: email,
-    to: email,
-    subject: "You're on the list: Tempra",
-    ...onTheListMail(),
-  });
-  if (devSignIn(c.req.raw, c.env)) console.log(`Waitlist email for ${email}`);
-}
-
-/** "You're on the list": no button, nothing to do but wait. */
-export function onTheListMail() {
-  return renderMail({
-    headline: "You're on the list",
-    line: "Thanks for asking to join Tempra. We'll email you here when you're in.",
-    foot: "Didn't ask? Ignore this email.",
-  });
-}
-
-/**
  * After a link or a code was used up: checked again (an invite may have been withdrawn since it
  * was sent), the account made the first time, and a session started.
  */
 async function finishSignIn(c: C, d: Deps, email: string, next: string): Promise<Response> {
-  const mode = signupMode(c.env.SIGNUP);
-  if (!(await d.accounts.mayJoin(email, mode))) {
-    const onward =
-      mode === "invite"
-        ? { href: "/sign-in", label: "Back to sign in" }
-        : { href: LEGAL, label: "About Tempra" };
+  if (!(await d.accounts.mayJoin(email))) {
     return html(
-      messageBody("Not invited", "This address cannot sign in yet.", onward),
+      messageBody(NOT_INVITED.title, NOT_INVITED.message(email), {
+        href: "/sign-in",
+        label: "Back to sign in",
+      }),
       403,
       {},
-      "Not invited",
+      NOT_INVITED.title,
     );
   }
   const user = await d.accounts.user(email);
@@ -441,48 +365,61 @@ export function registerSignInRoutes<E extends AppEnv>(
 
   app.get("/sign-in", async (c) => {
     const next = safeNext(c.req.query("next"));
+    const d = deps(c.env);
     const secret = readCookie(c.req.raw, SESSION_COOKIE);
-    if (secret && (await deps(c.env).sessions.user(secret))) return c.redirect(next, 302);
+    if (secret && (await d.sessions.user(secret))) return c.redirect(next, 302);
+    // Nobody owns the instance yet: its first person claims it (claim.ts).
+    if (!(await d.accounts.instance()).owner) return toClaim();
     if (unavailable(c as unknown as C)) return notSetUp();
-    const mode = signupMode(c.env.SIGNUP);
     // ?email= fills the field in: an expired invitation's link lands here (TEMPRA-287).
     const given = (c.req.query("email") ?? "").trim().toLowerCase();
     const email = EMAIL.test(given) && given.length <= 254 ? given : "";
-    return html(signInForm(next, mode, { email }), 200, {}, wayIn(mode).title);
+    return html(signInForm(next, { email }), 200, {}, SIGN_IN_TITLE);
   });
 
   // The one way in (TEMPRA-284): the server decides what the email gets, and the page answers the
-  // same whatever it decided. A post to /request-access, from an old form, is this one.
-  const join = async (c: C) => {
-    if (!sameOrigin(c)) return messagePage("Refused", "Sign in from this site.", 403, SIGN_IN);
+  // same whatever it decided.
+  app.post("/sign-in", async (c) => {
+    if (!sameOrigin(c as unknown as C))
+      return messagePage("Refused", "Sign in from this site.", 403, SIGN_IN);
     const d = deps(c.env);
     const form = await c.req.formData();
     const next = safeNext(String(form.get("next") ?? ""));
-    const mode = signupMode(c.env.SIGNUP);
     const { email, ok } = formEmail(form);
     if (!ok) {
       return html(
-        signInForm(next, mode, { email, error: "That does not look like an email address." }),
+        signInForm(next, { email, error: "That does not look like an email address." }),
         400,
         {},
-        wayIn(mode).title,
+        SIGN_IN_TITLE,
       );
     }
-    if (unavailable(c)) return notSetUp();
+    if (unavailable(c as unknown as C)) return notSetUp();
     let sent: { shown: string; code?: string } = { shown: "" };
-    if (await d.accounts.mayJoin(email, mode)) {
-      const mailed = await mailSignInLink(c, d, email, next);
-      if (mailed === null) return couldNotSend(`/sign-in?next=${encodeURIComponent(next)}`);
-      sent = mailed;
-    } else if (mode === "invite") {
-      // After the response, so joining adds no time to the page whatever the address is.
-      afterResponse(c, joinWaitlist(c, d, email));
+    // Only an account or an invited email is sent anything; nobody else is stored or told.
+    if (await d.accounts.mayJoin(email)) {
+      const mail = mailSignInLink(c as unknown as C, d, email, next);
+      const later = afterResponse(c as unknown as C);
+      if (later && !devSignIn(c.req.raw, c.env)) {
+        // The link is made and mailed after the answer, so an invited email takes no longer to
+        // answer than an unknown one. A failed send is logged (sendLink), not shown: saying so
+        // would tell a stranger the address is invited.
+        later(
+          mail.catch((e) =>
+            console.error(JSON.stringify({ mail_failed: "sign-in link", error: String(e) })),
+          ),
+        );
+      } else {
+        // Local dev shows the link on the page, so it waits for it.
+        const mailed = await mail;
+        if (mailed === null) return couldNotSend(`/sign-in?next=${encodeURIComponent(next)}`);
+        sent = mailed;
+      }
     }
-    // The same answer whether the email has an account, is invited, is new, or asked too often:
-    // the page reveals none of it.
-    return html(checkEmail(email, next, mode, sent), 200, {}, "Check your email");
-  };
-  app.post("/sign-in", (c) => join(c as unknown as C));
+    // The same answer whether the email has an account, is invited, is unknown, or asked too
+    // often: the page reveals none of it.
+    return html(checkEmail(email, next, sent), 200, {}, "Check your email");
+  });
 
   // The code from the email, typed on the device that asked (TEMPRA-188). A wrong code answers
   // the same page whatever the email is; the store counts it against the email's live codes.
@@ -497,7 +434,7 @@ export function registerSignInRoutes<E extends AppEnv>(
     const used = await d.sessions.consumeCode(email, String(form.get("code") ?? ""));
     if (!used) {
       return html(
-        checkEmail(email, next, signupMode(c.env.SIGNUP), {
+        checkEmail(email, next, {
           error: "That code didn't work. Check it, or open the link in the email.",
         }),
         400,
@@ -507,18 +444,6 @@ export function registerSignInRoutes<E extends AppEnv>(
     }
     return finishSignIn(c as unknown as C, d, used.email, next);
   });
-
-  // Request access (TEMPRA-125) became the one way in (TEMPRA-284): its old links and forms land
-  // there.
-  app.get("/request-access", (c) => {
-    const next = c.req.query("next");
-    const to = next ? `/sign-in?next=${encodeURIComponent(safeNext(next))}` : "/sign-in";
-    return new Response(null, {
-      status: 302,
-      headers: { Location: to, "Cache-Control": "no-store" },
-    });
-  });
-  app.post("/request-access", (c) => join(c as unknown as C));
 
   // Opening the link only shows a button: mail scanners that fetch links cannot use it up. The page
   // names the address the link is for (TEMPRA-287), looked up without using the link. A sign-in

@@ -1,5 +1,5 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
-import type { LibraryRef, User } from "./accounts";
+import { type LibraryRef, ownerKept, type User } from "./accounts";
 import type { Deps } from "./app";
 
 /**
@@ -50,6 +50,9 @@ export async function deleteAccount(
   oauth: OAuthHelpers,
   user: User,
 ): Promise<void> {
+  // The instance keeps its owner (TEMPRA-244). Refused before anything is touched: `deleteUser`
+  // refuses too, but only after the libraries and connections below would already be gone.
+  if ((await deps.accounts.instance()).owner === user.id) throw ownerKept();
   for (const ref of await deps.accounts.libraries(user.id)) {
     await deleteLibrary(deps, oauth, user, ref);
   }

@@ -1,6 +1,8 @@
 import { type Doc, parseMarkdown } from "@tempra/editor/doc";
 import { type Context, Hono } from "hono";
 import { routePath } from "hono/route";
+import type { KeySource } from "./access"; // TEMPRA-246
+import { registerAccessSignIn, signinMode } from "./access-signin"; // TEMPRA-246
 import { registerAccountApi } from "./account-api";
 import {
   type Accounts,
@@ -13,6 +15,7 @@ import {
 import { tokenAgent } from "./agents";
 import type { Authenticate, TokenInfo } from "./auth";
 import type { AuthCache } from "./authcache";
+import { registerClaimRoutes } from "./claim";
 import {
   type BlobStore,
   bundleFiles,
@@ -32,8 +35,10 @@ import type { JsonObject } from "./format/types";
 import { hostsFrom, ownHostnames } from "./hosts";
 import type { Images } from "./images";
 import { registerInboxApi } from "./inbox-api";
-import { registerLegalRoutes, type SiteService } from "./legal";
-import { deleteLibrary } from "./lifecycle";
+import { instanceOps } from "./instance";
+import { registerInstanceParts } from "./instance-parts"; // TEMPRA-245
+import { deleteAccount, deleteLibrary } from "./lifecycle";
+import { defaultStorageMb, effectiveLimit, LIMITS, limitsView, parseLimits } from "./limits";
 import type { Outbox } from "./mail-queue";
 import type { ManagedDeps } from "./managed/agent";
 import { managedAgents, type Notifications, notifying, postComment } from "./notify";
@@ -45,7 +50,7 @@ import { fromThisSite } from "./origin";
 import type { RestoreOutcome, RestoreRecord } from "./recovery";
 import type { PosterFrame, RenderContext, RenderDiagram } from "./render";
 import { readCookie, SESSION_COOKIE, type Sessions } from "./session";
-import { type Mailer, registerSignInRoutes } from "./signin";
+import { EMAIL, type Mailer, registerSignInRoutes } from "./signin";
 import { threadKind } from "./store/comments";
 import { StoreError } from "./store/errors";
 import type { ReadSurface } from "./store/reads";
@@ -87,7 +92,6 @@ import {
   type UsageDeps,
 } from "./usage";
 import { maybeGunzip, readTar } from "./util/tar";
-import { registerWaitlistRoutes } from "./waitlist";
 
 /** What the app needs from the platform; production wires D1, the DO and R2, tests fakes. */
 export interface Deps extends UsageDeps {
@@ -96,6 +100,8 @@ export interface Deps extends UsageDeps {
   accounts: Accounts;
   /** Magic links and browser sessions (v2 spec: Accounts and sign-in). */
   sessions: Sessions;
+  /** TEMPRA-246: Access's signing keys; the team's, fetched and cached, unless set (tests). */
+  accessKeys?: KeySource;
   /**
    * The isolate's auth cache (authcache.ts, TEMPRA-84), which `sessions`, `authenticate` and
    * `accounts` share in a deployment; absent, every request asks D1.
@@ -107,9 +113,8 @@ export interface Deps extends UsageDeps {
    */
   mailer?: Mailer | null;
   /**
-   * Queues mail nobody waits on (TEMPRA-89, mail-queue.ts): invitations, notification batches,
-   * quota notices, the waitlist's and the operator's; the MAIL_QUEUE consumer sends them with
-   * retries. None: no such mail.
+   * Queues mail nobody waits on (TEMPRA-89, mail-queue.ts): invitations and notification
+   * batches; the MAIL_QUEUE consumer sends them with retries. None: no such mail.
    */
   outbox?: Outbox | null;
   /**
@@ -131,13 +136,7 @@ export interface Deps extends UsageDeps {
    * fetch. Tests pass a double.
    */
   fetch?: FetchFn;
-  /**
-   * The landing page's Worker (site/, the SITE service binding; TEMPRA-276, legal.ts): `/` for
-   * people signed out and the site's own paths. Absent (local dev, tests), signed-out `/` goes to
-   * sign-in and /terms and /privacy redirect to tempra.dev.
-   */
-  site?: SiteService | null;
-  /** Checks for /healthz: each dependency's name and "ok" or what failed. */
+  /** Checks for /healthz: each dependency's name and "ok" or "failed". */
   health?: () => Promise<Record<string, string>>;
   /** Nightly exports in R2 (spec: Backups and recovery), for the UI. */
   exports?: ExportStore;
@@ -469,12 +468,13 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
       : c.json({ error: "No such route.", code: "no_route" }, 404),
   );
 
-  // Spec: Observability. Public, and says only which dependency failed.
+  // Spec: Observability. Public, so it says only whether the instance is healthy: 200 or 503.
+  // What failed goes to the log; the checks are cached per isolate (index.ts).
   app.get("/healthz", async (c) => {
     const health = deps(c.env).health;
     const checks = health ? await health() : {};
     const ok = Object.values(checks).every((v) => v === "ok");
-    return c.json({ ok, checks }, ok ? 200 : 503);
+    return c.json({ ok }, ok ? 200 : 503, { "Cache-Control": "no-store" });
   });
 
   // The static assets' prefixes (TEMPRA-174): a file there is served before the Worker runs, so
@@ -1081,7 +1081,6 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     const ref = c.var.token.library;
     const accounts = c.var.deps.accounts;
     const owner = c.var.token.role === "owner";
-    const lib = c.var.deps.managed ? await accounts.library(ref.owner, ref.slug) : null;
     return c.json({
       owner: ref.owner,
       role: c.var.token.role,
@@ -1091,9 +1090,12 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
         created,
       })),
       // The library's managed agents a comment can mention (TEMPRA-222): @tempra when it is on.
-      agents: (await managedAgents(c.var.deps, lib?.ownerId).catch(() => [])).map((a) => a.name),
-      // Pending invitations are the owner's to see.
-      ...(owner ? { invitations: await accounts.libraryInvitations(ref.id) } : {}),
+      agents: managedAgents(c.var.deps).map((a) => a.name),
+      // Pending invitations are the owner's to see, and whether an invitation is mailed: without
+      // mail (TEMPRA-245) the person finds it in their notifications when they next sign in.
+      ...(owner
+        ? { invitations: await accounts.libraryInvitations(ref.id), mail: !!c.var.deps.outbox }
+        : {}),
     });
   });
 
@@ -1107,7 +1109,15 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     const accounts = c.var.deps.accounts;
     const ref = c.var.token.library;
     const byEmail = to.includes("@") && !to.startsWith("@");
-    const invitee = await accounts.findAccount(byEmail ? { email: to } : { handle: to });
+    let invitee = await accounts.findAccount(byEmail ? { email: to } : { handle: to });
+    // The instance's owner brings a new person in by inviting their email (TEMPRA-244): the
+    // account is made now, so they can sign in, and the invitation waits for them there. Anyone
+    // else's email invitation reaches only people already here.
+    if (!invitee && byEmail && EMAIL.test(to.toLowerCase()) && to.length <= 254) {
+      const { owner } = await accounts.instance();
+      if (owner && owner === c.var.token.created_by)
+        invitee = await accounts.user(to.toLowerCase());
+    }
     if (!invitee) {
       // An email is never confirmed or denied as an account: the answer is the same either way.
       if (byEmail) return c.json({ sent: "if_account" }, 202);
@@ -1323,7 +1333,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   /**
    * Management routes are human-only (spec: HTTP API): the signed-in person's session, or a
    * human: bearer token acting for the person who minted it, on that person's own libraries and
-   * tokens.
+   * tokens. Minting a token takes the session (POST /api/v1/tokens).
    */
   const human = async (c: C) => {
     const d = deps(c.env);
@@ -1345,7 +1355,11 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   // Who the caller acts as: the signed-in person, or the person a human: token acts for.
   app.get("/api/v1/me", async (c) => {
     const { d, user } = await human(c);
-    const account = await d.accounts.account(user.id);
+    const [account, instance, create] = await Promise.all([
+      d.accounts.account(user.id),
+      d.accounts.instance(),
+      d.accounts.mayCreateLibraries(user.id),
+    ]);
     if (!account) throw new StoreError(401, "no_account", "This account no longer exists.");
     return c.json({
       email: account.email,
@@ -1353,8 +1367,175 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
       name: account.name ?? null,
       actor: account.actor,
       theme: themeOf(account.theme),
+      // The instance's owner runs it (TEMPRA-244): owner-only settings follow this.
+      owner: instance.owner === account.id,
+      // New library is offered only to someone who may create one.
+      create_libraries: create,
     });
   });
+
+  // ------------------------------------------------------------------ the instance's owner
+  // The owner runs the instance from the app's instance settings (TEMPRA-244, TEMPRA-323): its
+  // people, invitations and who may create libraries, sign-in, @tempra's cap and the activity
+  // numbers. A session only, and the owner's alone; anyone else, and any token, is 404.
+  const instanceOwner = async (c: C) => {
+    const { d, user, session } = await human(c);
+    if (!session || (await d.accounts.instance()).owner !== user.id) {
+      throw new StoreError(404, "no_route", "No such route.");
+    }
+    return { d, user };
+  };
+
+  // The deployment's storage default (LIBRARY_STORAGE_MB), under the owner's setting.
+  const storageDefault = (c: C) =>
+    defaultStorageMb((c.env as { LIBRARY_STORAGE_MB?: string }).LIBRARY_STORAGE_MB);
+
+  // The instance as its settings page shows it: sign-in, @tempra and the limits.
+  app.get("/api/v1/instance", async (c) => {
+    const { d } = await instanceOwner(c);
+    const instance = await d.accounts.instance();
+    return c.json({
+      signin: signinMode(c.env),
+      agent: { on: Boolean(d.managed), daily_usd: instance.agentDailyUsd },
+      limits: limitsView(instance.limits, storageDefault(c)),
+    });
+  });
+
+  // The owner's limits (tempra-dev service/limits): libraries and active tokens per person and
+  // storage per library, for everyone on the instance, the owner too. Each field given is a
+  // whole number, null for no limit, or "default"; a field left out keeps its value.
+  app.put("/api/v1/instance/limits", async (c) => {
+    const { d } = await instanceOwner(c);
+    const body = await c.req.json<unknown>().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new StoreError(400, "bad_json", "The body is a JSON object of limits.");
+    }
+    await d.accounts.setLimits(parseLimits(body as Record<string, unknown>));
+    return c.json(limitsView((await d.accounts.instance()).limits, storageDefault(c)));
+  });
+
+  // What the person uses against the instance's limits, for the account page's Limits section;
+  // a limit the owner removed is null.
+  app.get("/api/v1/account/limits", async (c) => {
+    const { d, user } = await human(c);
+    const [usage, instance] = await Promise.all([d.accounts.usage(user.id), d.accounts.instance()]);
+    const l = instance.limits;
+    return c.json({
+      owner: instance.owner === user.id,
+      usage,
+      limits: {
+        libraries: effectiveLimit(l.libraries, LIMITS.libraries),
+        tokens: effectiveLimit(l.tokens, LIMITS.tokens),
+        storage_mb: effectiveLimit(l.storageMb, storageDefault(c)),
+      },
+    });
+  });
+
+  // @tempra's daily cap in whole US dollars; null goes back to the default.
+  app.put("/api/v1/instance/agent", async (c) => {
+    const { d } = await instanceOwner(c);
+    const body = (await c.req.json<{ daily_usd?: unknown }>().catch(() => ({}))) as {
+      daily_usd?: unknown;
+    };
+    const usd = body.daily_usd;
+    if (usd !== null && typeof usd !== "number") {
+      throw new StoreError(400, "bad_cap", "`daily_usd` is whole US dollars, 0 or more, or null.");
+    }
+    await d.accounts.setAgentDailyUsd(usd);
+    return c.json({ daily_usd: (await d.accounts.instance()).agentDailyUsd });
+  });
+
+  // Everyone with an account, then the invited emails that have none yet.
+  app.get("/api/v1/instance/people", async (c) => {
+    const { d } = await instanceOwner(c);
+    const [people, invited] = await Promise.all([
+      d.accounts.instancePeople(),
+      d.accounts.invited(),
+    ]);
+    return c.json({
+      people: people.map((p) => ({
+        handle: p.handle,
+        email: p.email,
+        created: p.created,
+        owner: p.owner,
+        create_libraries: p.createLibraries,
+      })),
+      invited: invited.flatMap((i) => (i.account ? [] : [{ email: i.email, invited: i.invited }])),
+    });
+  });
+
+  // Invites an email to the instance: on the invite list, and mailed "You're in" where there is
+  // mail. `outcome` says which: invited, already (on the list before), no_mail or mail_failed.
+  app.post("/api/v1/instance/invites", async (c) => {
+    const { d } = await instanceOwner(c);
+    const body = (await c.req.json<{ email?: unknown }>().catch(() => ({}))) as {
+      email?: unknown;
+    };
+    const email = typeof body.email === "string" ? body.email : "";
+    const outcome = await instanceOps(d, new URL(c.req.url).origin).invite(email);
+    if (outcome === "bad_email") {
+      throw new StoreError(400, "bad_email", "That is not an email address.");
+    }
+    return c.json(
+      { email: email.trim().toLowerCase(), outcome },
+      outcome === "already" ? 200 : 201,
+    );
+  });
+
+  // Takes an email off the invite list. An account it made stays: remove the person for that.
+  app.delete("/api/v1/instance/invites/:email", async (c) => {
+    const { d } = await instanceOwner(c);
+    if (!(await d.accounts.uninviteEmail(c.req.param("email")))) {
+      throw new StoreError(404, "not_invited", "That email is not on the invite list.");
+    }
+    return c.body(null, 204);
+  });
+
+  // Removes a person from the instance (tempra-dev service/instances.md, People): their account
+  // goes as when they delete it themselves (sessions, tokens, connections, memberships), and
+  // their email leaves the invite list, so they can no longer sign in. Never the owner, and not
+  // while they own a library: the owner sees whose it is first (409).
+  app.delete("/api/v1/instance/people/:handle", async (c) => {
+    const { d, user } = await instanceOwner(c);
+    const person = await d.accounts.findAccount({ handle: c.req.param("handle") });
+    if (!person) throw new StoreError(404, "no_account", "No such person here.");
+    if (person.id === user.id) {
+      throw new StoreError(409, "instance_owner", "The owner cannot be removed.");
+    }
+    const owned = await d.accounts.libraries(person.id);
+    if (owned.length > 0) {
+      throw new StoreError(
+        409,
+        "owns_libraries",
+        `@${person.handle} owns ${owned.length === 1 ? "a library" : `${owned.length} libraries`}: delete or transfer ${owned.length === 1 ? "it" : "them"} first.`,
+      );
+    }
+    await deleteAccount(d, c.env.OAUTH_PROVIDER, person);
+    await d.accounts.uninviteEmail(person.email);
+    return c.body(null, 204);
+  });
+
+  // People seen in the last day, 7 days and 30 days, with the totals: from D1's sessions and
+  // agents, so there whether or not Analytics Engine is bound.
+  app.get("/api/v1/instance/activity", async (c) => {
+    const { d } = await instanceOwner(c);
+    return c.json(await instanceOps(d, new URL(c.req.url).origin).activity());
+  });
+
+  app.put("/api/v1/instance/people/:handle", async (c) => {
+    const { d } = await instanceOwner(c);
+    const body = await c.req.json<{ create_libraries?: unknown }>().catch(() => ({}));
+    const allowed = (body as { create_libraries?: unknown }).create_libraries;
+    if (typeof allowed !== "boolean") {
+      throw new StoreError(400, "bad_request", "`create_libraries` is true or false.");
+    }
+    const person = await d.accounts.findAccount({ handle: c.req.param("handle") });
+    if (!person) throw new StoreError(404, "no_account", "No such person here.");
+    await d.accounts.setMayCreateLibraries(person.id, allowed);
+    return c.json({ handle: person.handle, create_libraries: allowed });
+  });
+
+  registerInstanceParts(app, instanceOwner);
 
   app.get("/api/v1/libraries", async (c) => {
     const { d, user } = await human(c);
@@ -1518,6 +1699,16 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
 
   app.post("/api/v1/tokens", async (c) => {
     const { d, user, session } = await human(c);
+    // Tokens are minted only by a person signed in to the app. A bearer token cannot mint
+    // another: a leaked token, however narrow, must not become one for every library the person
+    // reaches, at any scope, prefix or expiry. Listing and revoking still take a human: token.
+    if (!session) {
+      throw new StoreError(
+        403,
+        "session_only",
+        "Tokens are minted in the app by a signed-in person; a token cannot mint another.",
+      );
+    }
     const body = await c.req
       .json<{
         library?: string;
@@ -1537,7 +1728,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
         (l.role === "owner" && l.slug === body.library),
     );
     if (!lib) throw new StoreError(404, "no_library", `There is no library ${body.library ?? ""}.`);
-    // A person signed in to the app may mint a token as themselves (human:); a token may not.
+    // The person signed in may mint a token as themselves (human:).
     const fields = checkNewToken(
       {
         actor: body.actor ?? "",
@@ -1546,7 +1737,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
         expires: body.expires,
         mcpTiers: body.mcp_tiers,
       },
-      session ? session.actor : null,
+      session.actor,
     );
     if (lib.role === "read" && fields.scope === "write") {
       throw new StoreError(
@@ -1671,9 +1862,10 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   // ------------------------------------------------------------------ apps (OAuth consent)
 
   // /mcp itself is served by the OAuth provider (worker.ts), which checks tokens first.
-  registerLegalRoutes(app, deps);
+  registerClaimRoutes(app, deps);
+  // TEMPRA-246: Access sign-in, before email sign-in, whose pages it takes over in access mode.
+  registerAccessSignIn(app, deps);
   registerSignInRoutes(app, deps);
-  registerWaitlistRoutes(app, deps);
   registerAppRoutes(app, deps);
   registerUiRoutes(app, deps, { open: openUploadGrant, receive: receiveUpload });
 
@@ -1812,8 +2004,13 @@ async function exportTar(
   });
 }
 
-const badUpload = () =>
-  new StoreError(403, "bad_upload", "This upload link is invalid or has expired.");
+/**
+ * Word for word the library's own refusal (store.ts `openUpload`), so a link naming no library
+ * reads the same as a bad link to one that exists.
+ */
+const BAD_UPLOAD =
+  "This upload link is invalid or has expired. Ask for a new one with prepare_upload.";
+const badUpload = () => new StoreError(403, "bad_upload", BAD_UPLOAD);
 
 /** An upload link's token, checked against the library it names; not spent. */
 export async function openUploadGrant(
@@ -1884,7 +2081,7 @@ export async function receiveUpload(
  */
 async function uploaderNow(d: Deps, t: TokenInfo): Promise<TokenInfo> {
   const ref = await d.accounts.libraryByDoId(t.library.do_id);
-  if (!ref) throw new StoreError(403, "bad_upload", "This upload link is invalid or has expired.");
+  if (!ref) throw badUpload();
   // Tokens minted before creators were recorded act for the owner.
   if (!t.created_by) return t;
   const gone = new StoreError(

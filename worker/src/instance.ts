@@ -1,0 +1,80 @@
+import type { ActivityCounts } from "./accounts";
+import type { Deps } from "./app";
+import { mailKey } from "./mail-queue";
+import { renderMail } from "./mail-template";
+import { INVITATION_DAYS } from "./session";
+import { EMAIL } from "./signin";
+
+/**
+ * What the instance's owner does from the app's instance settings (TEMPRA-323, tempra-dev
+ * `service/instances.md`): inviting people by email, and the activity numbers. The routes are
+ * the owner's alone, with a session (app.ts, `/api/v1/instance/…`). Free of Worker APIs.
+ */
+
+/** What the invitation mail came to: queued, failed to queue, or no mail on this instance. */
+export type MailOutcome = "sent" | "mail_failed" | "no_mail";
+
+/** What an invite did, for the page after it. */
+export type Outcome = "invited" | "already" | "bad_email" | "mail_failed" | "no_mail";
+
+/**
+ * The invitation, "You're in" (TEMPRA-287): one button that signs the person in, a sign-in link
+ * of its own kind (single use, INVITATION_DAYS long, no code; `Sessions.createInvitationLink`),
+ * in the one mail template. Queued (TEMPRA-89), once a day per email (its dedupe key), so a
+ * repeated click never mails twice; a link made for a mail that dedupe drops is never sent, and
+ * lapses unused.
+ */
+export async function sendInvitation(
+  d: Pick<Deps, "outbox" | "sessions">,
+  email: string,
+  origin: string,
+  opts: { now?: Date } = {},
+): Promise<MailOutcome> {
+  if (!d.outbox) return "no_mail";
+  try {
+    const secret = await d.sessions.createInvitationLink(email);
+    await d.outbox.send({
+      key: mailKey("instance-invite", email, (opts.now ?? new Date()).toISOString().slice(0, 10)),
+      kind: "invitation",
+      account: email,
+      to: email,
+      subject: "You're in: Tempra",
+      ...invitationMail(`${origin}/sign-in/link?t=${secret}`, origin),
+    });
+    return "sent";
+  } catch (e) {
+    console.error(JSON.stringify({ mail_not_queued: "invitation", error: String(e) }));
+    return "mail_failed";
+  }
+}
+
+/** The invitation's words: one button that signs in, and what to do once it has lapsed. */
+export function invitationMail(link: string, origin: string) {
+  return renderMail({
+    headline: "You're in",
+    line: "You're invited to Tempra. The button signs you in.",
+    button: { label: "Sign in to Tempra", href: link },
+    foot: `Works once, within ${INVITATION_DAYS} days. After that, sign in with this email at ${new URL(origin).host}.`,
+  });
+}
+
+const DAY = 86_400_000;
+
+export function instanceOps(d: Pick<Deps, "accounts" | "outbox" | "sessions">, origin: string) {
+  return {
+    /** Invites an email and mails them; an email invited before is not mailed again. */
+    async invite(raw: string): Promise<Outcome> {
+      const email = raw.trim().toLowerCase();
+      if (!EMAIL.test(email) || email.length > 254) return "bad_email";
+      const { added } = await d.accounts.inviteEmail(email);
+      if (!added) return "already";
+      const mailed = await sendInvitation(d, email, origin);
+      return mailed === "sent" ? "invited" : mailed;
+    },
+
+    async activity(now = Date.now()): Promise<ActivityCounts> {
+      const ago = (days: number) => new Date(now - days * DAY).toISOString();
+      return d.accounts.activityCounts({ day: ago(1), week: ago(7), month: ago(30) });
+    },
+  };
+}
