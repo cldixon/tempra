@@ -43,7 +43,6 @@ import { d1Sessions, SESSION_COOKIE } from "../src/session";
 import type { ReadSurface } from "../src/store/reads";
 import { RowTally } from "../src/store/sql";
 import { LibraryStore } from "../src/store/store";
-import type { UsageEvent } from "../src/usage";
 import { bunD1 } from "./d1";
 import { bunSqlHandle } from "./sqlite";
 
@@ -368,8 +367,6 @@ export function setup(
     html?: string;
     headers?: Record<string, string>;
   }[] = [];
-  /** Metered usage, as the Worker would write it to Analytics Engine. */
-  const usage: UsageEvent[] = [];
   /**
    * Queued mail (TEMPRA-89) as MAIL_QUEUE delivers it, at once: each message through the real
    * consumer, with its dedupe keys in D1 and a mailer that lands in `outbox`.
@@ -386,7 +383,6 @@ export function setup(
         },
         sent: d1SentLog(d1),
         recordFailure: (day) => notifications.recordFailure(day),
-        meter: (e) => usage.push(e),
         now: () => new Date(),
       },
       job,
@@ -515,7 +511,6 @@ export function setup(
           },
         },
     outbox: opts.minimal ? null : queuedMail,
-    meter: (e) => usage.push(e),
     blobs: recordingBlobStore(blobs, d1BlobRefs(d1)),
     library: (token, surface) => clientFor(token.library.do_id, token, surface),
     libraryByDoId: async (doId) =>
@@ -632,7 +627,6 @@ export function setup(
     pitr,
     web,
     fetched,
-    usage,
     limits,
     /** The account layer's D1 (bun:sqlite behind D1's API). */
     d1,

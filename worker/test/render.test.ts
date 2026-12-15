@@ -18,7 +18,6 @@ import {
   type RenderService,
   serviceRenderer,
 } from "../src/render";
-import type { UsageEvent } from "../src/usage";
 
 const flowchart = "flowchart LR\n  A[Write] --> B{Parses?}\n  B -->|yes| C[Drawn]";
 const broken = "flowchart LR\n  A[Write --> B";
@@ -225,29 +224,26 @@ describe("the render Worker's logic (TEMPRA-165)", () => {
 
 describe("the client in tempra (src/render.ts)", () => {
   test("no RENDER binding: render unavailable, never a throw", async () => {
-    const r = await serviceRenderer(undefined)(
-      { source: flowchart, theme: "light" },
-      { account: "a" },
-    );
+    const r = await serviceRenderer(undefined)({ source: flowchart, theme: "light" });
     expect(r.error?.message).toBe(RENDER_UNAVAILABLE);
   });
 
-  test("passes the request through, meters it as render", async () => {
+  test("passes the request through", async () => {
     const seen: unknown[] = [];
-    const metered: UsageEvent[] = [];
     const service: RenderService = {
       async render(req) {
         seen.push(req);
         return { svg: "<svg/>", png: new Uint8Array(10) };
       },
     };
-    const r = await serviceRenderer(service, (e) => metered.push(e))(
-      { source: flowchart, theme: "dark", width: 500, png: true },
-      { account: "ann", library: "lib1" },
-    );
+    const r = await serviceRenderer(service)({
+      source: flowchart,
+      theme: "dark",
+      width: 500,
+      png: true,
+    });
     expect(r.svg).toBe("<svg/>");
     expect(seen).toEqual([{ source: flowchart, theme: "dark", width: 500, png: true }]);
-    expect(metered).toEqual([{ kind: "render", account: "ann", library: "lib1", bytes: 16 }]);
   });
 
   test("a failing or silent render Worker, or a source over the cap, answers an error", async () => {
@@ -257,12 +253,9 @@ describe("the client in tempra (src/render.ts)", () => {
       },
     };
     const silent: RenderService = { render: () => new Promise(() => {}) };
-    const ctx = { account: "a" };
     const req = { source: flowchart, theme: "light" as const };
-    expect((await serviceRenderer(throwing)(req, ctx)).error?.message).toBe(RENDER_UNAVAILABLE);
-    expect((await serviceRenderer(silent, undefined, 30)(req, ctx)).error?.message).toStartWith(
-      RENDER_UNAVAILABLE,
-    );
+    expect((await serviceRenderer(throwing)(req)).error?.message).toBe(RENDER_UNAVAILABLE);
+    expect((await serviceRenderer(silent, 30)(req)).error?.message).toStartWith(RENDER_UNAVAILABLE);
     const calls: unknown[] = [];
     const counting: RenderService = {
       render: async (r) => {
@@ -270,14 +263,14 @@ describe("the client in tempra (src/render.ts)", () => {
         return { svg: "" };
       },
     };
-    const big = await serviceRenderer(counting)({ ...req, source: "x".repeat(60_000) }, ctx);
+    const big = await serviceRenderer(counting)({ ...req, source: "x".repeat(60_000) });
     expect(big.error?.message).toContain("limit");
     expect(calls).toHaveLength(0);
   });
 
   test("the test double records requests and answers an SVG, and a PNG when asked", async () => {
     const render = fakeRenderer();
-    const r = await render({ source: flowchart, theme: "light", png: true }, { account: "a" });
+    const r = await render({ source: flowchart, theme: "light", png: true });
     expect(r.svg).toContain("flowchart LR");
     expect(r.png?.byteLength).toBe(4);
     expect(render.calls).toHaveLength(1);

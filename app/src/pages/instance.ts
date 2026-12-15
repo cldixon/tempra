@@ -94,7 +94,7 @@ export interface InstanceData {
   people: InstancePeople;
   /** Null where the instance does not list its parts (the route answers 404). */
   parts: Part[] | null;
-  /** Counted from D1, so there whether or not Analytics Engine is bound. */
+  /** Counted from D1. */
   activity: ActivityCounts;
 }
 

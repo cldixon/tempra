@@ -57,6 +57,11 @@ const lastEvent = (s: S) =>
 describe("attach from a URL (TEMPRA-157)", () => {
   test("MCP attach with source_url fetches, stores and records where from", async () => {
     const s = setup();
+    const limited: string[] = [];
+    s.deps.rateLimit = async (kind) => {
+      limited.push(kind);
+      return true;
+    };
     s.web.set("https://example.com/fig.png", png);
     const call = await mcp(s);
     const r = await call("attach", {
@@ -90,9 +95,8 @@ describe("attach from a URL (TEMPRA-157)", () => {
       source: { url: "https://example.com/fig.png" },
       description: "The service's three tiers.",
     });
-    // Metered as a fetch; attach is a write tool, so it counts against the write limit.
-    expect(s.usage.some((u) => u.kind === "fetch" && u.bytes === PNG.length)).toBe(true);
-    expect(s.usage.some((u) => u.kind === "write")).toBe(true);
+    // Attach is a write tool, so it counts against the write limit.
+    expect(limited).toContain("write");
   });
 
   test("a redirect chain is followed, each hop checked, and the final URL kept", async () => {
@@ -331,7 +335,7 @@ describe("attach from a URL (TEMPRA-157)", () => {
     expect(((await bad.json()) as { code: string; rule: string }).rule).toBe("scheme");
     const none = await s.req("/files/figs/n.png", { method: "POST" });
     expect(((await none.json()) as { code: string }).code).toBe("bad_attach");
-    expect(s.usage.filter((u) => u.kind === "fetch")).toHaveLength(2);
+    expect(s.fetched).toHaveLength(2);
 
     // A stranger sees no library; a read member may not write.
     const fetchedBefore = s.fetched.length;

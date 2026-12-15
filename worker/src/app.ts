@@ -1,6 +1,5 @@
 import { type Doc, parseMarkdown } from "@tempra/editor/doc";
 import { type Context, Hono } from "hono";
-import { routePath } from "hono/route";
 import type { KeySource } from "./access"; // TEMPRA-246
 import { registerAccessSignIn, signinMode } from "./access-signin"; // TEMPRA-246
 import { registerAccountApi } from "./account-api";
@@ -47,8 +46,16 @@ import { messagePage, wantsPage } from "./oauth/pages";
 import { type GrantProps, registerAppRoutes } from "./oauth/routes";
 import { withCostHeader, withCosts } from "./op-costs";
 import { fromThisSite } from "./origin";
+import {
+  type Admission,
+  admit,
+  admitSession,
+  type RateLimitDeps,
+  RETRY_AFTER_S,
+  tokenAdmission,
+} from "./rate-limit";
 import type { RestoreOutcome, RestoreRecord } from "./recovery";
-import type { PosterFrame, RenderContext, RenderDiagram } from "./render";
+import type { PosterFrame, RenderDiagram } from "./render";
 import { readCookie, SESSION_COOKIE, type Sessions } from "./session";
 import { EMAIL, type Mailer, registerSignInRoutes } from "./signin";
 import { threadKind } from "./store/comments";
@@ -83,18 +90,10 @@ import {
   readCapped,
   type UploadGrant,
 } from "./uploads";
-import {
-  type Admission,
-  admit,
-  admitSession,
-  RETRY_AFTER_S,
-  tokenAdmission,
-  type UsageDeps,
-} from "./usage";
 import { maybeGunzip, readTar } from "./util/tar";
 
 /** What the app needs from the platform; production wires D1, the DO and R2, tests fakes. */
-export interface Deps extends UsageDeps {
+export interface Deps extends RateLimitDeps {
   authenticate: Authenticate;
   /** Users, libraries and tokens in D1, always scoped to one account. */
   accounts: Accounts;
@@ -353,7 +352,7 @@ type WireOp =
  * `POST …/files/{path}?from=<url>`, or a JSON body `{ source_url, description?, note? }`
  * (TEMPRA-157): the Worker fetches a public https file and attaches it at `path`, as MCP `attach`
  * with `source_url` does, with the URL and fetch time in the ledger. A write: it counts against
- * the caller's write limit like any POST, and the fetch is metered as `fetch`.
+ * the caller's write limit like any POST.
  */
 async function attachFromUrl(c: C, path: string): Promise<Response> {
   requireWrite(c, path);
@@ -390,12 +389,6 @@ async function attachFromUrl(c: C, path: string): Promise<Response> {
     from,
     clean,
   );
-  d.meter?.({
-    kind: "fetch",
-    account: tokenAdmission(c.var.token).account,
-    library: c.var.token.library.id,
-    bytes: got.bytes.byteLength,
-  });
   const ifMatch = etag(c.req.header("If-Match"));
   const ifNoneMatch = c.req.header("If-None-Match")?.trim() === "*";
   const res = await c.var.lib.apply(requestContext(c, body.note), [
@@ -502,21 +495,16 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     const who = await principal(c, d, { owner, slug });
     const ref = await authorizeLibrary(d.accounts, who, owner, slug, who.found);
     const token = "token" in who ? who.token : sessionToken(who.user, ref);
-    // A person signed in to the app is metered here but limited only per session (above), so
+    // A person signed in to the app is admitted here but limited only per session (above), so
     // agents spending the account's write budget never lock its owner out of the UI.
     const write = c.req.method !== "GET" && c.req.method !== "HEAD";
     await admit(d, tokenAdmission(token), write, "token" in who);
     c.set("deps", d);
     c.set("token", token);
     c.set("lib", notifying(d, token, d.library(token), afterResponse(c)));
-    // What the request cost its library's object, metered under its route (TEMPRA-228).
+    // What the request cost its library's object, returned when asked for (TEMPRA-228).
     const { cost } = await withCosts(() => next());
-    if (cost.calls > 0) {
-      const op = `${c.req.method} ${routePath(c, -1).slice(BASE.length) || "/"}`;
-      const { account, library } = tokenAdmission(token);
-      d.meter?.({ kind: "cost", account, library, op, cost });
-      if (c.res.status !== 101) c.res = withCostHeader(c.req.raw, c.res, cost);
-    }
+    if (cost.calls > 0 && c.res.status !== 101) c.res = withCostHeader(c.req.raw, c.res, cost);
   });
 
   // ------------------------------------------------------------------ files
@@ -865,15 +853,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   // A tar of the library's files; `format=okf` makes it a bundle that conforms to Google's OKF.
   app.get(`${BASE}/export`, async (c) => {
     const format = exportFormat(c.req.query("format"));
-    const who = tokenAdmission(c.var.token);
-    return exportTar(
-      c.var.lib,
-      c.var.deps,
-      num(c, "at"),
-      c.var.token.library.slug,
-      { account: who.account, library: who.library },
-      format,
-    );
+    return exportTar(c.var.lib, c.var.deps, num(c, "at"), c.var.token.library.slug, format);
   });
 
   // ------------------------------------------------------------------ tier 2 extras
@@ -941,7 +921,6 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     const feed = c.var.deps.feed;
     if (!feed) throw new StoreError(501, "unavailable", "The change feed is not wired here.");
     const account = token.person || token.library.owner || token.library.id;
-    c.var.deps.meter?.({ kind: "feed", account, library: token.library.id });
     return feed(token.library.do_id, c.req.raw, { prefix: c.req.query("prefix") ?? "", account });
   });
 
@@ -1153,7 +1132,6 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
         ?.send({
           key: `invitation:${invitation}`,
           kind: "invitation",
-          account: invitee.handle,
           to: invitee.email,
           subject: `${who} invited you to ${ref.owner}/${ref.slug} on Tempra`,
           ...libraryInvitationMail(who, `${ref.owner}/${ref.slug}`, role, origin),
@@ -1239,16 +1217,8 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     if (!lib) throw bad;
     const payload = await lib.openDownload(c.req.param("token"));
     if (payload.k === "export") {
-      // The link is the credential; the library's owner is whose renders the diagrams count as.
-      const ref = await d.accounts.libraryByDoId(c.req.param("lib"));
-      return exportTar(
-        lib,
-        d,
-        payload.at,
-        payload.name ?? "library",
-        { account: ref?.owner ?? c.req.param("lib"), library: ref?.id },
-        payload.format ?? "plain",
-      );
+      // The link is the credential.
+      return exportTar(lib, d, payload.at, payload.name ?? "library", payload.format ?? "plain");
     }
     const obj = await d.blobs.get(payload.hash);
     if (!obj) throw new StoreError(404, "not_found", "The file's bytes are missing.");
@@ -1294,11 +1264,9 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     const raw = c.req.param("token");
     const lib = await d.libraryByDoId(doId);
     if (!lib) throw badUpload();
-    // What the upload cost its library's object, metered as the agent's (TEMPRA-228).
-    let who: Admission | null = null;
+    // What the upload cost its library's object, returned when asked for (TEMPRA-228).
     const { value: res, cost } = await withCosts(async () => {
       const grant = await openUploadGrant(lib, raw, doId);
-      who = tokenAdmission(grant.token);
       const length = Number(c.req.header("Content-Length") ?? Number.NaN);
       if (length > WORKER_ATTACHMENT_CAP) {
         throw new StoreError(
@@ -1320,11 +1288,6 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
       if ("blob" in done) return c.json(done.blob, 201);
       return writeResponse(c, done.res);
     });
-    const payer = who as Admission | null;
-    if (payer && cost.calls > 0) {
-      const { account, library } = payer;
-      d.meter?.({ kind: "cost", account, library, op: "PUT /ul/*", cost });
-    }
     return withCostHeader(c.req.raw, res, cost);
   });
 
@@ -1516,7 +1479,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   });
 
   // People seen in the last day, 7 days and 30 days, with the totals: from D1's sessions and
-  // agents, so there whether or not Analytics Engine is bound.
+  // agents.
   app.get("/api/v1/instance/activity", async (c) => {
     const { d } = await instanceOwner(c);
     return c.json(await instanceOps(d, new URL(c.req.url).origin).activity());
@@ -1985,13 +1948,12 @@ async function exportTar(
   d: Deps,
   at: number | undefined,
   name: string,
-  ctx: RenderContext,
   format: ExportFormat,
 ) {
   // Streamed: attachments' bytes are piped from blob storage, never all in memory (TEMPRA-83).
   const bundle = await bundleStream(lib, d.blobs, at, {
     // SVG fences are exported without a renderer; Mermaid needs one (TEMPRA-168, TEMPRA-206).
-    diagrams: { ...(d.renderDiagram ? { render: d.renderDiagram } : {}), ctx },
+    diagrams: d.renderDiagram ? { render: d.renderDiagram } : {},
     format,
   });
   const suffix = format === "okf" ? "-okf" : "";

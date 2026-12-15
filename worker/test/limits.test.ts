@@ -16,7 +16,7 @@ function post(s: S, path: string, body: unknown) {
 
 const md = (body: string) => `---\ntype: Note\n---\n${body}\n`;
 
-describe("limits (v2 spec: Limits, abuse and metering)", () => {
+describe("limits (tempra-dev: service/limits)", () => {
   test("libraries per account, everywhere one can be created", async () => {
     const s = setup();
     for (let n = 2; n <= 10; n++) {
@@ -118,31 +118,7 @@ describe("limits (v2 spec: Limits, abuse and metering)", () => {
     );
   });
 
-  test("metering: a data point per request and per write", async () => {
-    const s = setup();
-    await s.req("/files/a.md", {
-      method: "PUT",
-      headers: { "Content-Type": "text/markdown" },
-      body: md("x"),
-    });
-    await s.req("/tree");
-    // What each request cost its library is a data point of its own (TEMPRA-228, below).
-    const counted = () => s.usage.filter((e) => e.kind !== "cost");
-    expect(counted()).toEqual([
-      { kind: "request", account: "owner", library: "lib-1" },
-      { kind: "write", account: "owner", library: "lib-1" },
-      { kind: "request", account: "owner", library: "lib-1" },
-    ]);
-    // People in the web UI are not limited per token, and a page is not metered; the library's
-    // API answers its shell carries (TEMPRA-175: the tree and the agents) are, one data point
-    // each, as the app's own calls for them would have been.
-    await s.app.request(`${UI}/`);
-    expect(counted().slice(3)).toEqual(
-      Array(2).fill({ kind: "request", account: "owner", library: "lib-1" }),
-    );
-  });
-
-  test("metering: what each request and tool call cost its library (TEMPRA-228)", async () => {
+  test("what each request and tool call cost its library, when asked (TEMPRA-228)", async () => {
     const s = setup();
     const put = await s.req("/files/a.md", {
       method: "PUT",
@@ -150,18 +126,12 @@ describe("limits (v2 spec: Limits, abuse and metering)", () => {
       body: md("searchable words"),
     });
     expect(put.status).toBe(200);
-    const costs = s.usage.filter((e) => e.kind === "cost");
-    expect(costs.map((e) => [e.op, e.account, e.library])).toEqual([
-      ["PUT /files/*", "owner", "lib-1"],
-    ]);
-    const c = costs[0]?.cost;
-    expect(c?.calls).toBeGreaterThan(0);
-    expect(c?.rowsWritten).toBeGreaterThan(0);
-    // The search index's rows are told apart: a new page adds its fts row and its rowid.
-    expect(c?.ftsRowsWritten).toBeGreaterThanOrEqual(2);
     // Asked for, the answer carries it, each DO call by its operation.
     const header = JSON.parse(put.headers.get("X-Tempra-Cost") ?? "null");
-    expect(header.rows_written).toBe(c?.rowsWritten);
+    expect(header.calls).toBeGreaterThan(0);
+    expect(header.rows_written).toBeGreaterThan(0);
+    // The search index's rows are told apart: a new page adds its fts row and its rowid.
+    expect(header.fts_rows_written).toBeGreaterThanOrEqual(2);
     expect(header.ops.map((o: { op: string }) => o.op)).toContain("write");
     // Not asked for, it does not.
     const tree = await s.req("/tree");
@@ -190,7 +160,6 @@ describe("limits (v2 spec: Limits, abuse and metering)", () => {
     const cost = JSON.parse(edit.headers.get("X-Tempra-Cost") ?? "null");
     expect(cost.ops.map((o: { op: string }) => o.op)).toContain("edit");
     expect(cost.fts_rows_written).toBeGreaterThan(0);
-    expect(s.usage.filter((e) => e.kind === "cost").at(-1)?.op).toBe("mcp:edit");
   });
 });
 
@@ -355,7 +324,7 @@ describe("the owner's limits (service/limits)", () => {
 });
 
 describe("grants approved before A1 (no owner handle in their props)", () => {
-  test("rate limits and metering fall back to the library id", async () => {
+  test("rate limits fall back to the library id", async () => {
     const s = setup();
     const keys: string[] = [];
     s.deps.rateLimit = async (kind, key) => {
@@ -365,9 +334,8 @@ describe("grants approved before A1 (no owner handle in their props)", () => {
     const { TOKENS } = await import("./harness");
     const writer = TOKENS.writer as TokenInfo;
     const old = { ...writer, library: { ...writer.library, owner: "" } };
-    const { admit, tokenAdmission } = await import("../src/usage");
+    const { admit, tokenAdmission } = await import("../src/rate-limit");
     await admit(s.deps, tokenAdmission(old), true);
     expect(keys).toContain("write:lib-1");
-    expect(s.usage.at(-1)).toMatchObject({ kind: "write", account: "lib-1" });
   });
 });

@@ -36,7 +36,6 @@ export async function sendInvitation(
     await d.outbox.send({
       key: mailKey("instance-invite", email, (opts.now ?? new Date()).toISOString().slice(0, 10)),
       kind: "invitation",
-      account: email,
       to: email,
       subject: "You're in: Tempra",
       ...invitationMail(`${origin}/sign-in/link?t=${secret}`, origin),

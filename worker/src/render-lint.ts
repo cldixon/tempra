@@ -10,7 +10,7 @@
 import { chartForRender, libraryText } from "./chart-data";
 import type { BlobStore, LibraryClient } from "./client";
 import type { LintWarning } from "./format/types";
-import { RENDER_UNAVAILABLE, type RenderContext, type RenderDiagram } from "./render";
+import { RENDER_UNAVAILABLE, type RenderDiagram } from "./render";
 import type { ImportResult, OpResult, RenderJob, RenderVerdict } from "./store/store";
 
 /** How long a write's answer waits for its diagrams' verdicts; later ones land after it. */
@@ -36,7 +36,6 @@ export async function lintRenders(
   d: RenderLintDeps,
   lib: Pick<LibraryClient, "setDiagramRenders" | "read">,
   jobs: RenderJob[],
-  ctx: RenderContext,
   waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<RenderedLint | null> {
   const render = d.renderDiagram;
@@ -56,10 +55,7 @@ export async function lintRenders(
     if (g.lang === "svg") {
       // An SVG draws (it was sanitized); its verdict is what overflows (TEMPRA-315), and a render
       // Worker that cannot measure gives none.
-      const r = await render(
-        { source, lang: "svg", theme: "light", png: false, measure: true },
-        ctx,
-      );
+      const r = await render({ source, lang: "svg", theme: "light", png: false, measure: true });
       if (!r.overflow) return null;
       return {
         key: g.key,
@@ -67,10 +63,12 @@ export async function lintRenders(
           r.overflow.length > 0 ? { message: r.overflow.join("; "), line: 0, column: 0 } : null,
       };
     }
-    const r = await render(
-      { source, ...(g.lang ? { lang: g.lang } : {}), theme: "light", png: false },
-      ctx,
-    );
+    const r = await render({
+      source,
+      ...(g.lang ? { lang: g.lang } : {}),
+      theme: "light",
+      png: false,
+    });
     if (r.svg) return { key: g.key, error: null };
     if (!r.error || r.error.message.startsWith(RENDER_UNAVAILABLE)) return null;
     const { message, line, column } = r.error;

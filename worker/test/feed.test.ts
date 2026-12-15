@@ -149,10 +149,6 @@ describe("GET /feed", () => {
     });
     expect(r.status).toBe(200);
     expect(calls).toEqual([{ doId: "lib-1", prefix: "notes", account: "owner" }]);
-    // Counted once, as a connection.
-    expect(s.usage.filter((u) => u.kind === "feed")).toEqual([
-      { kind: "feed", account: "owner", library: "lib-1" },
-    ]);
   });
 
   test("a session from another site is refused; a bearer token needs no Origin", async () => {

@@ -367,8 +367,8 @@ export function registerUiRoutes<E extends AppEnv>(
   ) => app.get(path, ui(deps, handler, signedOut) as never);
   /**
    * The SPA's shell, with the page's first API answers in it (TEMPRA-175, boot.ts): each made in
-   * process through this app as the person (the same cookie, so the same checks, limits and
-   * metering as the browser's own call).
+   * process through this app as the person (the same cookie, so the same checks and limits as
+   * the browser's own call).
    */
   const shell = async (p: Page, page: BootPage = { kind: "account" }) => {
     const origin = new URL(p.c.req.url).origin;
@@ -653,7 +653,6 @@ export function registerUiRoutes<E extends AppEnv>(
         ?.send({
           key: mailKey("email-changed", p.user.id, link.email),
           kind: "account",
-          account: p.user.handle,
           to: old,
           subject: "Your Tempra email changed",
           ...renderMail({

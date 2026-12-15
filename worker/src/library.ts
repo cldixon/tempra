@@ -27,18 +27,9 @@ import {
   runMaintenance,
 } from "./maintain";
 import { prepareRestore, type RestoreOutcome, type RestoreTarget } from "./recovery";
-import {
-  addCost,
-  doSqlHandle,
-  FTS_TABLES,
-  READ_FLUSH_TABLES,
-  type RowCost,
-  RowTally,
-  rowsTo,
-} from "./store/sql";
+import { addCost, doSqlHandle, RowTally } from "./store/sql";
 import { LibraryStore } from "./store/store";
 import { callLine, worthLogging } from "./timing";
-import { usagePoint } from "./usage";
 
 /** How long reads counted in memory wait before they are written to `access_log`. */
 const READ_FLUSH_MS = 5000;
@@ -189,37 +180,11 @@ export class Library extends DurableObject<Env> {
       this.flushTimer = null;
       if (this.restarting) return;
       try {
-        const { cost } = this.rows.measure(() => this.store.flushReads());
-        this.meterFlush(cost);
+        this.store.flushReads();
       } catch (e) {
         console.error("read counts not written", e);
       }
     }, READ_FLUSH_MS);
-  }
-
-  /**
-   * The timer's flush belongs to no request, so the object meters it itself, as `read_flush`
-   * under the library (TEMPRA-228); a flush a write makes first is in that write's cost.
-   */
-  private meterFlush(cost: RowCost) {
-    try {
-      this.env.USAGE?.writeDataPoint(
-        usagePoint({
-          kind: "cost",
-          account: "",
-          library: this.libraryId(),
-          op: "read_flush",
-          cost: {
-            calls: 1,
-            rowsRead: cost.rowsRead,
-            rowsWritten: cost.rowsWritten,
-            ftsRowsWritten: rowsTo(cost, FTS_TABLES),
-            readFlushRowsWritten: rowsTo(cost, READ_FLUSH_TABLES),
-            ms: 0,
-          },
-        }),
-      );
-    } catch {}
   }
 
   // ---------------------------------------------------------------- the change feed

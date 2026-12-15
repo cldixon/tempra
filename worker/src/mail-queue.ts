@@ -21,8 +21,6 @@ export interface OutgoingMail {
   text: string;
   html?: string;
   headers?: Record<string, string>;
-  /** Whose mail it is, for metering (`email` usage); none for the operator's. */
-  account?: string;
 }
 
 /** The Queue message: the mail and when it was queued. */
@@ -157,7 +155,6 @@ export interface MailConsumerDeps {
   sent: SentLog;
   /** Counts a mail that will not be sent, for the operator digest (notify.ts mail_failures). */
   recordFailure(day: string): Promise<void>;
-  meter?: (e: { kind: "email"; account: string }) => void;
   now: () => Date;
 }
 
@@ -213,7 +210,6 @@ export async function handleMailMessage(
     return { ack: "failed" };
   }
   await d.sent.sent(key, d.now());
-  if (body.account) d.meter?.({ kind: "email", account: body.account });
   return { ack: "sent" };
 }
 

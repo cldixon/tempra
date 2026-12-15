@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { docText } from "@tempra/editor/doc";
+import { WRITE_TOOLS } from "../src/rate-limit";
 import { StoreError } from "../src/store/errors";
 import { LibraryStore, type RequestContext } from "../src/store/store";
-import { WRITE_TOOLS } from "../src/usage";
 import { bunSqlHandle } from "./sqlite";
 
 let n = 0;

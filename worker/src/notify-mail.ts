@@ -127,7 +127,6 @@ async function deliver(
     await d.outbox.send({
       key: mailKey(`notify:${user.id}`, ...items.map((i) => i.id).sort()),
       kind: "notification",
-      account: user.handle,
       to: user.email,
       ...m,
     });

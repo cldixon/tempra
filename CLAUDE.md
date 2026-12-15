@@ -36,7 +36,7 @@ Read the pages a change touches before starting. When implementation shows a pag
 | `bun run deploy` | D1 migrations, missing Queues, then `cf deploy`. `--dry-run` builds and validates only; `--mode staging` for staging |
 | `bun run mcp` | One MCP tool call from a terminal against a preview (`--pr N --library <slug>`) or any deployment (`--url` with `TEMPRA_TOKEN`) |
 | `bun run agents` | Scripted agents (no model) working on one library over MCP at once |
-| `bun run admin`, `preview`, `logs`, `costs` | Operating the hosted deployment; see `develop/environments.md` and `service/operations.md` |
+| `bun run admin`, `preview`, `logs` | Operating the hosted deployment; see `develop/environments.md` and `service/operations.md` |
 | `cd design && bun run build` | Regenerate `design/dist/` after editing `design/src/*.css` |
 | `cd app && bun run build` | Rebuild the SPA and the Worker's static assets; `bun run dev` there rebuilds on change |
 | `cd site && bun run dev` | The landing page locally; `bun run check`, `bun test`, `bun run build` there too |

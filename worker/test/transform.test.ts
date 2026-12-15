@@ -189,33 +189,22 @@ describe("transform (TEMPRA-208)", () => {
     expect(r.text).toContain("clips/demo.poster.png");
   });
 
-  test("the poster client: unavailable without the binding, metered, never a throw", async () => {
-    expect(
-      await servicePoster(undefined)({ url: "https://x/v", time: 0 }, { account: "a" }),
-    ).toEqual({
+  test("the poster client: unavailable without the binding, never a throw", async () => {
+    expect(await servicePoster(undefined)({ url: "https://x/v", time: 0 })).toEqual({
       error: RENDER_UNAVAILABLE,
     });
-    const metered: unknown[] = [];
-    const ok = servicePoster(
-      {
-        render: async () => ({}),
-        poster: async () => ({ png: new Uint8Array(5), width: 1, height: 1 }),
-      },
-      (e) => metered.push(e),
-    );
-    expect(await ok({ url: "https://x/v", time: 2 }, { account: "a", library: "l" })).toMatchObject(
-      {
-        width: 1,
-      },
-    );
-    expect(metered).toEqual([{ kind: "render", account: "a", library: "l", bytes: 5 }]);
+    const ok = servicePoster({
+      render: async () => ({}),
+      poster: async () => ({ png: new Uint8Array(5), width: 1, height: 1 }),
+    });
+    expect(await ok({ url: "https://x/v", time: 2 })).toMatchObject({ width: 1 });
     const throwing = servicePoster({
       render: async () => ({}),
       poster: async () => {
         throw new Error("binding broke");
       },
     });
-    expect(await throwing({ url: "https://x/v", time: 0 }, { account: "a" })).toEqual({
+    expect(await throwing({ url: "https://x/v", time: 0 })).toEqual({
       error: RENDER_UNAVAILABLE,
     });
   });

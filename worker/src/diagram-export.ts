@@ -18,7 +18,7 @@ import {
 } from "@tempra/editor/doc";
 import { chartForRender } from "./chart-data";
 import { splitFrontmatter } from "./format/page";
-import { RENDER_WIDTH, type RenderContext, type RenderDiagram } from "./render";
+import { RENDER_WIDTH, type RenderDiagram } from "./render";
 
 /** The most diagrams one export draws; past it the rest are left out. */
 export const MAX_EXPORT_DIAGRAMS = 500;
@@ -32,8 +32,6 @@ export interface DiagramExport {
   render?: RenderDiagram;
   /** A bundle file's text, for a chart's data (TEMPRA-207); without it, charts with data files are left out. */
   read?: (path: string) => Promise<string | null>;
-  /** Whose renders these are, for metering. */
-  ctx: RenderContext;
   max?: number;
   budgetMs?: number;
   concurrency?: number;
@@ -120,7 +118,7 @@ export async function drawnDiagrams(
         source = chart.source;
       }
       const lang = job.lang === "vega-lite" ? ({ lang: "vega-lite" } as const) : {};
-      const r = await render({ source, ...lang, width: RENDER_WIDTH, theme: "light" }, opts.ctx);
+      const r = await render({ source, ...lang, width: RENDER_WIDTH, theme: "light" });
       if (!over && r.svg && !r.error) drawn[i] = r.svg;
     }
   };

@@ -39,7 +39,6 @@ const PRODUCTION: TempraSettings = {
   // The contact address on the landing page's Terms and Privacy.
   inboundMail: { zone: "tempra.dev", routes: [{ address: "hello@tempra.dev", to: "operator" }] },
   edgeRules: { zone: "tempra.dev" },
-  usage: "tempra_usage",
   // Production's namespaces since TEMPRA-76; an instance's are derived from its Worker's name.
   limiters: { write: "1001", request: "1002", session: "1003" },
 };
@@ -63,9 +62,8 @@ const STAGING: TempraSettings = {
   },
   mailFrom: "noreply@mail.tempra.dev",
   // One level under the zone, so the zone's certificate covers it.
-  // Staging's traffic and counters stay out of production's (TEMPRA-76). Datasets are created on
-  // first write and namespaces are only ids, so neither needs a resource made.
-  usage: "tempra_usage_staging",
+  // Staging's counters stay out of production's (TEMPRA-76). Namespaces are only ids, so they
+  // need no resource made.
   limiters: { write: "2001", request: "2002", session: "2003" },
 };
 
@@ -92,10 +90,8 @@ function previewSettings(pr: string, ids: { d1?: string; kv?: string } = {}): Te
       mail: `tempra-mail-pr-${pr}`,
     },
     mailFrom: "noreply@mail.tempra.dev",
-    // Previews are short-lived; the daily sweep and digest run on staging and production only,
-    // and their traffic stays out of the usage data.
+    // Previews are short-lived; the daily sweep and digest run on staging and production only.
     cron: false,
-    usage: "tempra_usage_preview",
     // One set for every preview: each has its own D1, so keys rarely meet, and never production's.
     limiters: { write: "3001", request: "3002", session: "3003" },
   };

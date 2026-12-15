@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { costHeader, mcpOp, opName, recordCost, withCosts } from "../src/op-costs";
+import { costHeader, opName, recordCost, withCosts } from "../src/op-costs";
 import { addCost, RowTally, writtenTable } from "../src/store/sql";
 import { LibraryStore } from "../src/store/store";
 import { bunSqlHandle } from "./sqlite";
@@ -29,8 +29,6 @@ describe("operation costs (TEMPRA-228)", () => {
     expect(opName("apply", [{}, [{ op: "write" }]])).toBe("write");
     expect(opName("apply", [{}, [{ op: "edit" }, { op: "write" }]])).toBe("batch");
     expect(opName("comment", [])).toBe("comment");
-    expect(mcpOp({ method: "tools/call", params: { name: "read" } })).toBe("mcp:read");
-    expect(mcpOp([{ method: "initialize" }])).toBe("mcp:initialize");
   });
 
   test("a request's scope sums the DO calls made inside it, and only those", async () => {
