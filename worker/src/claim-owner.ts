@@ -49,6 +49,16 @@ export const NEW_USER_SQL = `INSERT OR IGNORE INTO users (id, email, actor, hand
 
 export const INSTANCE_OWNER_SQL = "SELECT owner FROM instance WHERE id = 1";
 
+/** The owner's email, for the Access policy that lets only the owner through (TEMPRA-327). */
+export const OWNER_EMAIL_SQL =
+  "SELECT u.email FROM instance i JOIN users u ON u.id = i.owner WHERE i.id = 1";
+
+/** The instance owner's email, or null before anyone owns it. */
+export async function ownerEmailOf(sql: Sql): Promise<string | null> {
+  const rows = await sql.all<{ email: string }>(OWNER_EMAIL_SQL, []);
+  return rows[0]?.email ?? null;
+}
+
 /**
  * The owner taken only while nobody holds it, in one statement, so two claims cannot both win.
  * Parameters: the owner's users id, the time.

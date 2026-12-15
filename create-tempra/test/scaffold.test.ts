@@ -142,7 +142,7 @@ describe("scaffold", () => {
     expect(readme).toContain("On workers.dev there is");
     expect(readme).toContain("bun run update");
     expect(readme).toContain("type the\nWorker's name");
-    expect(readme).toContain("the address to send them");
+    expect(readme).toContain("each\ninvitation gives you a link to send");
   });
 });
 

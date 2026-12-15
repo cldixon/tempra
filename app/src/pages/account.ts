@@ -88,6 +88,8 @@ export interface AccountData {
     user_agent: string | null;
     current: boolean;
   }[];
+  /** The account's passkeys, newest first (TEMPRA-327). */
+  passkeys: { id: string; name: string | null; created: string; last_used: string | null }[];
   usage: { libraries: number; tokens: number };
   limits: { libraries: number; tokens: number };
   /** Whether this instance sends mail: without it there is no email switch and no email change. */

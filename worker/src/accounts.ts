@@ -1288,6 +1288,8 @@ export function d1Accounts(db: D1Database): Accounts {
       await db.batch([
         db.prepare("DELETE FROM sessions WHERE user = ?").bind(user.id),
         db.prepare("DELETE FROM sign_in_links WHERE email = ?").bind(user.email),
+        db.prepare("DELETE FROM passkeys WHERE user = ?").bind(user.id),
+        db.prepare("DELETE FROM passkey_challenges WHERE user = ?").bind(user.id),
         // Tokens left now are on others' libraries (theirs went with their libraries): a token
         // with no creator would act for the owner, so these are revoked first.
         db

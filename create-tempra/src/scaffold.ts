@@ -189,10 +189,9 @@ organization if the account has none, the Access application for sign-in, and th
 for your email (your Cloudflare login's by default) and makes you the owner. When it ends, open the
 URL it prints and sign in with that email: Cloudflare mails you a one-time PIN.
 
-**Invite people** from Instance, in your account's menu in the app. Access lets anyone prove their
-email with a PIN, and the instance admits only you and the people you invite; an
-invitation works at once. Without mail, the Instance page shows the address to send them: they sign in there with
-the email you invited.
+**Invite people** from Instance, in your account's menu in the app. Access admits only you; each
+invitation gives you a link to send, which signs them in once and asks them to add a passkey for
+next time. An invitation works at once.
 
 ## Commands
 

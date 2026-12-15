@@ -112,7 +112,11 @@ describe("the owner's instance settings, over the API", () => {
     s.outbox.length = 0;
     const r = await call(s.app, "/api/v1/instance/invites", "POST", { email: " Ann@Example.com" });
     expect(r.status).toBe(201);
-    expect((await r.json()) as unknown).toEqual({ email: "ann@example.com", outcome: "invited" });
+    expect((await r.json()) as unknown).toEqual({
+      email: "ann@example.com",
+      outcome: "invited",
+      link: expect.stringMatching(/^https?:\/\/[^/]+\/sign-in\/link\?t=[0-9a-f]+$/),
+    });
     const again = await call(s.app, "/api/v1/instance/invites", "POST", {
       email: "ann@example.com",
     });
@@ -227,9 +231,15 @@ describe("inviting to the instance", () => {
   test("invite adds the email, mails them once, and lists them as not signed up", async () => {
     const { s, ops } = world();
     s.outbox.length = 0;
-    expect(await ops.invite("  Friend@Example.com ")).toBe("invited");
-    expect(await ops.invite("friend@example.com")).toBe("already");
-    expect(await ops.invite("not an email")).toBe("bad_email");
+    const first = await ops.invite("  Friend@Example.com ");
+    expect(first.outcome).toBe("invited");
+    // The owner gets the link to copy too (TEMPRA-327), the same one the mail carries.
+    expect(first.link).toMatch(new RegExp(`^${ORIGIN}/sign-in/link\\?t=[0-9a-f]+$`));
+    const again = await ops.invite("friend@example.com");
+    expect(again.outcome).toBe("already");
+    expect(again.link).toBeTruthy();
+    expect(again.link).not.toBe(first.link);
+    expect(await ops.invite("not an email")).toEqual({ outcome: "bad_email" });
     await settle();
     const mail = s.outbox.filter((m) => m.to === "friend@example.com");
     expect(mail.map((m) => m.subject)).toEqual(["You're in: Tempra"]);
@@ -247,7 +257,7 @@ describe("inviting to the instance", () => {
   test("the invitation signs in with one click, once, within 7 days (TEMPRA-287)", async () => {
     const { s, ops } = world();
     s.outbox.length = 0;
-    expect(await ops.invite("friend@example.com")).toBe("invited");
+    expect((await ops.invite("friend@example.com")).outcome).toBe("invited");
     await settle();
     const text = s.outbox.find((m) => m.to === "friend@example.com")?.text ?? "";
     const link = /\/sign-in\/link\?t=([0-9a-f]+)/.exec(text);

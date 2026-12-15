@@ -72,7 +72,7 @@ describe("admit: who may come in for a verified email (TEMPRA-246)", () => {
   });
 });
 
-describe("the Worker is the only gate: Access lets in anyone with a PIN", () => {
+describe("the Worker is a gate of its own, whatever Access lets through", () => {
   test("a withdrawn invitation, a removed person and a lookalike email are all refused", async () => {
     const { s, token } = await accessInstance();
     await s.accounts.inviteEmail("bob@example.com");
@@ -128,7 +128,7 @@ describe("the Worker is the only gate: Access lets in anyone with a PIN", () => 
 });
 
 describe("sign-in through Cloudflare Access (TEMPRA-246)", () => {
-  test("/sign-in sends the browser to the Access path, keeping a safe next", async () => {
+  test("/sign-in offers a passkey, and the owner the Access path, keeping a safe next (TEMPRA-327)", async () => {
     const { s } = await accessInstance();
     for (const [from, to] of [
       ["/sign-in?next=%2Fagents%3Fx%3D1", `${ACCESS_PATH}?next=%2Fagents%3Fx%3D1`],
@@ -138,20 +138,38 @@ describe("sign-in through Cloudflare Access (TEMPRA-246)", () => {
       ["/sign-in?next=%2F%09%2Fevil.example", ACCESS_PATH],
     ]) {
       const r = await s.anon.request(from as string, { redirect: "manual" });
-      expect([from, r.status, r.headers.get("Location")]).toEqual([from, 303, to]);
+      expect([from, r.status]).toEqual([from, 200]);
+      const body = await r.text();
+      expect(body).toContain('id="passkey-sign-in"');
+      expect(body).toContain('<script type="module" src="/sign-in/passkey.js"></script>');
+      expect(body).toContain(
+        `<a href="${(to as string).replace(/&/g, "&amp;")}">with Cloudflare Access</a>`,
+      );
+      expect(body).toContain("Ask the instance's owner for a sign-in link");
+      // The page may run its one script, and fetch from this site only.
+      expect(r.headers.get("Content-Security-Policy")).toContain("script-src 'self'");
+      expect(r.headers.get("Content-Security-Policy")).toContain("connect-src 'self'");
     }
-    // Email sign-in's posts and old links go there too; no mail is sent.
-    for (const path of ["/sign-in", "/sign-in/code", "/sign-in/link"]) {
+    // Email sign-in's posts and its code page go back to the page; no mail is sent.
+    for (const path of ["/sign-in", "/sign-in/code"]) {
       const r = await s.anon.request(path, {
         method: "POST",
         headers: { Origin: ORIGIN },
         body: new URLSearchParams({ email: "a@example.com" }),
         redirect: "manual",
       });
-      expect([path, r.status, r.headers.get("Location")]).toEqual([path, 303, ACCESS_PATH]);
+      expect([path, r.status, r.headers.get("Location")]).toEqual([path, 303, "/sign-in"]);
     }
+    // A sign-in link is the owner's to make here, and a dead one says so.
+    const dead = await s.anon.request("/sign-in/link", {
+      method: "POST",
+      headers: { Origin: ORIGIN },
+      body: new URLSearchParams({ t: "nope" }),
+      redirect: "manual",
+    });
+    expect(dead.status).toBe(400);
     expect(s.outbox).toHaveLength(0);
-    // A page load without a session still goes to /sign-in first, which sends it on.
+    // A page load without a session still goes to /sign-in first.
     expect((await s.anon.request("/agents", { redirect: "manual" })).headers.get("Location")).toBe(
       "/sign-in?next=%2Fagents",
     );

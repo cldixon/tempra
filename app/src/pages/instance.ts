@@ -117,8 +117,8 @@ export async function loadInstance(): Promise<InstanceData> {
 
 /** The sign-in method in people's words. */
 export const SIGNIN_WORDS: Record<InstanceInfo["signin"], string> = {
-  email: "Email links",
-  access: "Cloudflare Access",
+  email: "email links, or a passkey",
+  access: "Cloudflare Access for you; links you send and passkeys for everyone else",
 };
 
 /** Whether the instance sends mail, by its optional parts; unknown (no parts route) is no. */
@@ -126,29 +126,23 @@ export function mailOn(parts: Part[] | null): boolean {
   return parts?.find((p) => p.id === "email")?.on ?? false;
 }
 
-/** How an invited person comes in: the instance's address, then sign-in with that email. */
-function signInThere(origin: string, signin: InstanceInfo["signin"]): string {
-  return `Send them ${origin}: they sign in there with this address${signin === "access" ? ", and Cloudflare mails them a one-time PIN" : ""}.`;
-}
-
 /**
- * What the page says after an invitation, by the server's outcome. Where no mail went out, it
- * says what to send the person: the instance's address, where they sign in with the email invited.
+ * What the page says after an invitation, by the server's outcome (TEMPRA-327). Every invitation
+ * comes with a link the page shows to copy: it signs the person in once, then asks for a passkey,
+ * so the words say whether the mail carries it too or the owner must send it.
  */
-export function invitedWords(
-  email: string,
-  outcome: string,
-  signin: InstanceInfo["signin"],
-  origin: string,
-) {
+export function invitedWords(email: string, outcome: string): string {
   switch (outcome) {
     case "invited":
-      return `Invited ${email}. They have an email with a link that signs them in.`;
+      return `Invited ${email}. They have an email with a link that signs them in; the same link is below.`;
     case "already":
-      return `${email} was invited already.`;
+      return `${email} was invited already. Here is a new link for them.`;
     case "mail_failed":
-      return `Invited ${email}, but the email did not go out. ${signInThere(origin, signin)}`;
+      return `Invited ${email}, but the email did not go out. Send them the link below.`;
     default:
-      return `Invited ${email}. This instance sends no email. ${signInThere(origin, signin)}`;
+      return `Invited ${email}. Send them the link below.`;
   }
 }
+
+/** What the link under an invitation, or a new sign-in link, does: in the page's words. */
+export const LINK_WORDS = `It signs them in once, within 7 days, then asks them to add a passkey for next time.`;

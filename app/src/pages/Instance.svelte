@@ -11,6 +11,7 @@
   import {
     invitedWords,
     LIMIT_ROWS,
+    LINK_WORDS,
     type LimitName,
     type LimitView,
     limitField,
@@ -34,6 +35,8 @@
   useScrollToHash(() => loaded.state === "ready");
   const c = useConfirm();
   let notice = $state<string | null>(null);
+  /** A sign-in link to send someone (an invitation, or a new link), and whom it is for. */
+  let shared = $state<{ who: string; link: string } | null>(null);
   /** Whom a confirmation is about, for its body. */
   let subject = $state("");
   const done = (text: string) => {
@@ -41,18 +44,30 @@
     loaded.reload();
   };
 
-  function invite(e: SubmitEvent & { currentTarget: HTMLFormElement }, signin: "email" | "access") {
+  function invite(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
     e.preventDefault();
     const form = e.currentTarget;
     const email = field(form, "email");
     void action.run(async () => {
-      const r = await post<{ email: string; outcome: string }>("/api/v1/instance/invites", {
-        email,
-      });
+      const r = await post<{ email: string; outcome: string; link?: string }>(
+        "/api/v1/instance/invites",
+        { email },
+      );
       form.reset();
-      done(invitedWords(r.email, r.outcome, signin, location.origin));
+      shared = r.link ? { who: r.email, link: r.link } : null;
+      done(invitedWords(r.email, r.outcome));
     });
   }
+  /** A new sign-in link for someone with no passkey on their device (TEMPRA-327). */
+  const newLink = (handle: string) =>
+    action.run(async () => {
+      const r = await post<{ link: string }>(
+        `/api/v1/instance/people/${encodeURIComponent(handle)}/link`,
+        {},
+      );
+      shared = { who: `@${handle}`, link: r.link };
+      done(`A new sign-in link for @${handle} is below.`);
+    });
   const setCreate = (handle: string, allowed: boolean) =>
     action.run(async () => {
       await post(
@@ -181,7 +196,8 @@
                 </label>
               </td>
               <td>
-                {#if p.owner}Owner{:else}<Button disabled={action.busy} onclick={() => remove(p.handle)}>Remove…</Button>{/if}
+                {#if p.owner}Owner{:else}<Button disabled={action.busy} onclick={() => void newLink(p.handle)}>Sign-in link</Button>
+                  <Button disabled={action.busy} onclick={() => remove(p.handle)}>Remove…</Button>{/if}
               </td>
             </tr>
           {/each}
@@ -189,7 +205,11 @@
       </table>
     </div>
     <h3>Invite</h3>
-    <form class="field-action" onsubmit={(e) => invite(e, d.instance.signin)}>
+    {#if shared}
+      <p>Send this link to {shared.who}. {LINK_WORDS}</p>
+      <p><CopyField value={shared.link} label={`the sign-in link for ${shared.who}`} /></p>
+    {/if}
+    <form class="field-action" onsubmit={invite}>
       <Field label="Email"><input type="email" name="email" autocomplete="off" required /></Field>
       <Button variant="primary" type="submit" disabled={action.busy}>Invite</Button>
     </form>
@@ -197,13 +217,10 @@
       An invited person can sign in, and works in the libraries shared with them. Creating libraries
       is off until you turn it on.
     </p>
-    {#if !mailOn(d.parts)}
-      <p class="small">
-        This instance sends no email, so tell the people you invite where to come: they sign in at
-        this address with the email you invited.
-      </p>
-      <p><CopyField value={`${location.origin}/`} label="the instance's address" /></p>
-    {/if}
+    <p class="small muted">
+      Each invitation gives you a link to send{mailOn(d.parts) ? ", and mails it too" : ""}. Someone
+      with no passkey on a device can sign in again with a new link: Sign-in link, beside their name.
+    </p>
     {#if d.people.invited.length > 0}
       <h3>Invited</h3>
       <ul class="invited">

@@ -46,6 +46,7 @@ import {
   emailOk,
   instanceOwner,
   normalizeEmail,
+  ownerEmailOf,
   type Sql,
 } from "../../worker/src/claim-owner.ts";
 import { LOCAL_D1_ID } from "../config.ts";
@@ -820,8 +821,33 @@ export async function knownHost(api: Api, d: Deployment): Promise<string | null>
   }
 }
 
-/** Makes or corrects the Access application for `host` and saves it in tempra.config.json. */
-async function accessFor(ctx: Ctx, d: Deployment, host: string, dryRun = false) {
+/**
+ * The owner's email from the instance's database, for the Access policy; null before anyone owns
+ * the instance, or when the database cannot be read yet (then the policy allows nobody, and the
+ * message says to run `access setup` once there is an owner).
+ */
+async function ownerFromDatabase(ctx: Ctx, d: Deployment): Promise<string | null> {
+  try {
+    const id = await d1Id(d.d1.name, ctx.cf);
+    if (!id) return null;
+    return await ownerEmailOf(cfSql(cfApi(ctx.cf), id));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Makes or corrects the Access application for `host` and saves it in tempra.config.json. Its
+ * policy lets only the owner through (TEMPRA-327): `owner` when the caller knows it, else read
+ * from the database.
+ */
+async function accessFor(
+  ctx: Ctx,
+  d: Deployment,
+  host: string,
+  dryRun = false,
+  owner?: string | null,
+) {
   const api = cfApi(ctx.cf);
   const { team: zeroTrust, created } = await ensureZeroTrust(
     api,
@@ -830,11 +856,17 @@ async function accessFor(ctx: Ctx, d: Deployment, host: string, dryRun = false) 
   );
   if (created)
     ctx.log(`${dryRun ? "Would create" : "Created"} the Zero Trust organization ${zeroTrust}`);
+  const ownerEmail = owner ?? (await ownerFromDatabase(ctx, d));
   const result = await ensureAccessApp(
     api,
-    { worker: d.name, host, ...(d.title && { title: d.title }) },
+    { worker: d.name, host, owner: ownerEmail, ...(d.title && { title: d.title }) },
     dryRun,
   );
+  if (!ownerEmail) {
+    ctx.log(
+      "The instance has no owner yet, so Access lets nobody through. Once it is claimed, run `bun run access setup` so the owner can sign in with Cloudflare Access.",
+    );
+  }
   const verb = dryRun ? "Would" : "Did";
   ctx.log(
     result.changes.length
@@ -931,7 +963,7 @@ export async function setup(ctx: Ctx, argv: string[]): Promise<void> {
     const host = checked.host ?? (await knownHost(cfApi(ctx.cf), d));
     if (host) {
       try {
-        await accessFor(ctx, d, host);
+        await accessFor(ctx, d, host, false, email);
         accessReady = true;
       } catch (e) {
         if (permissionError(e)) throw new CliError(accessRefused(e));
@@ -958,7 +990,7 @@ export async function setup(ctx: Ctx, argv: string[]): Promise<void> {
       );
     }
     try {
-      await accessFor(ctx, d, host);
+      await accessFor(ctx, d, host, false, email);
     } catch (e) {
       if (e instanceof ZeroTrustByHand) throw new CliError(e.message);
       throw new CliError(permissionError(e) ? accessRefused(e) : `Access: ${firstLine(e)}`);
@@ -1223,9 +1255,9 @@ export async function secrets(ctx: Ctx, args: string[]): Promise<void> {
 // ------------------------------------------------------------------ Cloudflare Access
 
 /**
- * `access setup`: makes or corrects the Access application (an older one whose policy listed
- * emails is converged to the PIN policy) and saves it in tempra.config.json. `setup` does the same.
- * `access sync` is gone: the Worker decides who is invited, so there is no list to sync.
+ * `access setup`: makes or corrects the Access application, whose policy lets only the owner
+ * through (an older policy is converged), and saves it in tempra.config.json. `setup` does the same.
+ * `access sync` is gone: invited people sign in with links and passkeys, not through Access.
  */
 export async function access(ctx: Ctx, args: string[]): Promise<void> {
   const { flags, rest } = takeFlags(args, ["host"]);
@@ -1233,7 +1265,7 @@ export async function access(ctx: Ctx, args: string[]): Promise<void> {
   const dryRun = rest.includes("--dry-run");
   if (sub === "sync") {
     ctx.log(
-      "Nothing to sync: Access lets anyone prove an email, and the instance itself admits only its owner and the people invited. An invitation works at once.",
+      "Nothing to sync: Access lets only the owner through, and invited people sign in with a link from the owner's Instance page, then a passkey. An invitation works at once.",
     );
     return;
   }

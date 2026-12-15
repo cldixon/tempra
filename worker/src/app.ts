@@ -47,6 +47,8 @@ import { messagePage, wantsPage } from "./oauth/pages";
 import { type GrantProps, registerAppRoutes } from "./oauth/routes";
 import { withCostHeader, withCosts } from "./op-costs";
 import { fromThisSite } from "./origin";
+import { registerPasskeySignIn } from "./passkey-signin";
+import type { Passkeys } from "./passkeys";
 import type { RestoreOutcome, RestoreRecord } from "./recovery";
 import type { PosterFrame, RenderContext, RenderDiagram } from "./render";
 import { readCookie, SESSION_COOKIE, type Sessions } from "./session";
@@ -100,6 +102,8 @@ export interface Deps extends UsageDeps {
   accounts: Accounts;
   /** Magic links and browser sessions (v2 spec: Accounts and sign-in). */
   sessions: Sessions;
+  /** Accounts' passkeys and the challenges handed out for them (TEMPRA-327, passkeys.ts). */
+  passkeys: Passkeys;
   /** TEMPRA-246: Access's signing keys; the team's, fetched and cached, unless set (tests). */
   accessKeys?: KeySource;
   /**
@@ -1464,22 +1468,33 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
     });
   });
 
-  // Invites an email to the instance: on the invite list, and mailed "You're in" where there is
-  // mail. `outcome` says which: invited, already (on the list before), no_mail or mail_failed.
+  // Invites an email to the instance: on the invite list, with an invitation link for the owner to
+  // copy (`link`), mailed "You're in" where there is mail. `outcome` says which: invited, already
+  // (on the list before; a new link, not mailed again), no_mail or mail_failed.
   app.post("/api/v1/instance/invites", async (c) => {
     const { d } = await instanceOwner(c);
     const body = (await c.req.json<{ email?: unknown }>().catch(() => ({}))) as {
       email?: unknown;
     };
     const email = typeof body.email === "string" ? body.email : "";
-    const outcome = await instanceOps(d, new URL(c.req.url).origin).invite(email);
+    const { outcome, link } = await instanceOps(d, new URL(c.req.url).origin).invite(email);
     if (outcome === "bad_email") {
       throw new StoreError(400, "bad_email", "That is not an email address.");
     }
     return c.json(
-      { email: email.trim().toLowerCase(), outcome },
+      { email: email.trim().toLowerCase(), outcome, link },
       outcome === "already" ? 200 : 201,
     );
+  });
+
+  // A new single-use sign-in link for someone with an account (TEMPRA-327): how the owner lets
+  // back in a person who has no passkey on their device. It signs them in, then offers a passkey.
+  app.post("/api/v1/instance/people/:handle/link", async (c) => {
+    const { d } = await instanceOwner(c);
+    const person = await d.accounts.findAccount({ handle: c.req.param("handle") });
+    if (!person) throw new StoreError(404, "no_account", "No such person here.");
+    const link = await instanceOps(d, new URL(c.req.url).origin).signInLink(person.email);
+    return c.json({ handle: person.handle, link }, 201);
   });
 
   // Takes an email off the invite list. An account it made stays: remove the person for that.
@@ -1865,6 +1880,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   registerClaimRoutes(app, deps);
   // TEMPRA-246: Access sign-in, before email sign-in, whose pages it takes over in access mode.
   registerAccessSignIn(app, deps);
+  registerPasskeySignIn(app, deps); // TEMPRA-327
   registerSignInRoutes(app, deps);
   registerAppRoutes(app, deps);
   registerUiRoutes(app, deps, { open: openUploadGrant, receive: receiveUpload });
