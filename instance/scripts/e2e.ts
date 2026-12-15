@@ -139,23 +139,35 @@ try {
   });
 
   // Signed out, the root leads to sign-in: followed by hand, it ends on a page of the instance
-  // or at Cloudflare Access, never at an error.
+  // or at Cloudflare Access, never at an error. A new workers.dev host can still answer
+  // Cloudflare's own 404 after /healthz came good, so a 404 is tried again from the root, as
+  // the steps around it retry; anything else fails at once.
   await step("the root leads a signed-out visitor to sign-in", async () => {
-    let at = url;
-    for (let hop = 0; hop < 6; hop++) {
-      const r = await fetch(at, { redirect: "manual" });
-      if (r.status >= 300 && r.status < 400) {
-        const to = new URL(r.headers.get("location") ?? "", at);
-        if (to.hostname.endsWith(".cloudflareaccess.com")) return;
-        expect(to.origin === new URL(url).origin, `${at} redirects off the instance, to ${to}`);
-        at = to.toString();
-        continue;
+    const walk = async (): Promise<"done" | string> => {
+      let at = url;
+      for (let hop = 0; hop < 6; hop++) {
+        const r = await fetch(at, { redirect: "manual" });
+        if (r.status >= 300 && r.status < 400) {
+          const to = new URL(r.headers.get("location") ?? "", at);
+          if (to.hostname.endsWith(".cloudflareaccess.com")) return "done";
+          expect(to.origin === new URL(url).origin, `${at} redirects off the instance, to ${to}`);
+          at = to.toString();
+          continue;
+        }
+        const html = await r.text();
+        if (r.status === 404) return `${at} gave 404 without a page`;
+        expect(r.ok && html.includes("<html"), `${at} gave ${r.status} without a page`);
+        return "done";
       }
-      const html = await r.text();
-      expect(r.ok && html.includes("<html"), `${at} gave ${r.status} without a page`);
-      return;
+      throw new Error(`${url} redirects without end`);
+    };
+    let last = "";
+    for (let i = 0; i < 20; i++) {
+      last = await walk();
+      if (last === "done") return;
+      await Bun.sleep(3000);
     }
-    throw new Error(`${url} redirects without end`);
+    throw new Error(last);
   });
 
   await step("sign-in is behind Cloudflare Access", async () => {
