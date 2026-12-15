@@ -142,10 +142,6 @@
             "period": 60
           }
         },
-        "USAGE": {
-          "type": "analytics-engine-dataset",
-          "name": "tempra_usage"
-        },
         "MAIL_FROM": {
           "type": "text",
           "value": "noreply@mail.tempra.dev"
@@ -338,10 +334,6 @@
             "limit": 2400,
             "period": 60
           }
-        },
-        "USAGE": {
-          "type": "analytics-engine-dataset",
-          "name": "tempra_usage"
         },
         "MAIL_FROM": {
           "type": "text",
@@ -541,10 +533,6 @@
             "period": 60
           }
         },
-        "USAGE": {
-          "type": "analytics-engine-dataset",
-          "name": "tempra_usage_staging"
-        },
         "MAIL_FROM": {
           "type": "text",
           "value": "noreply@mail.tempra.dev"
@@ -734,10 +722,6 @@
             "limit": 2400,
             "period": 60
           }
-        },
-        "USAGE": {
-          "type": "analytics-engine-dataset",
-          "name": "tempra_usage_preview"
         },
         "MAIL_FROM": {
           "type": "text",

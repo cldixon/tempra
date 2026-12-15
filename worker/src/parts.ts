@@ -6,7 +6,7 @@
  * missing, and Tempra works a little less fully without it. Free of Worker APIs: it only looks.
  */
 
-export type PartId = "email" | "agent" | "images" | "render" | "posters" | "usage" | "limits";
+export type PartId = "email" | "agent" | "images" | "render" | "posters" | "limits";
 
 export interface Part {
   id: PartId;
@@ -24,7 +24,6 @@ export type OptionalBindings = Partial<
     | "MAIL_QUEUE"
     | "AGENT_QUEUE"
     | "IMAGES"
-    | "USAGE"
     | "WRITE_LIMITER"
     | "REQUEST_LIMITER"
     | "SESSION_LIMITER"
@@ -63,7 +62,6 @@ export function instanceParts(env: Env): Part[] {
   const agent = agentOn(env);
   const images = !!o.IMAGES;
   const render = !!o.RENDER;
-  const usage = !!o.USAGE;
   const limits = limitersBound(env);
   return [
     {
@@ -114,16 +112,6 @@ export function instanceParts(env: Env): Part[] {
         render,
         "Agents can make a video's poster from one of its frames.",
         "Agents can't make a video's poster; upload a poster image beside the video instead.",
-      ),
-    },
-    {
-      id: "usage",
-      on: usage,
-      label: "Usage metering",
-      detail: pick(
-        usage,
-        "Requests, writes and mail are counted in Analytics Engine.",
-        "Requests and writes aren't counted in Analytics Engine. Activity still shows who was seen.",
       ),
     },
     {

@@ -15,7 +15,7 @@ const { default: worker } = await import("../src/index");
 
 // An instance with only the required parts (TEMPRA-245; tempra-dev: service/instances, Required
 // and optional parts): the Worker, LIBRARY, ACCOUNT_FEEDS, DB, BLOBS and OAUTH_KV, through the
-// Worker's real entry (src/index.ts) with no limiters, Queues, EMAIL, IMAGES, USAGE or RENDER.
+// Worker's real entry (src/index.ts) with no limiters, Queues, EMAIL, IMAGES or RENDER.
 
 /** Enough of an R2 bucket for the Worker's blobs and the daily sweep. */
 function memoryR2() {
@@ -234,7 +234,6 @@ describe("an instance with only the required parts", () => {
       ["images", false],
       ["render", false],
       ["posters", false],
-      ["usage", false],
       ["limits", false],
     ]);
   });
@@ -315,7 +314,6 @@ describe("GET /api/v1/instance/parts", () => {
       images: true,
       render: false,
       posters: false,
-      usage: false,
       limits: true,
     });
     expect(parts.find((p) => p.id === "render")).toEqual({

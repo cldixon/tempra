@@ -3,7 +3,7 @@
  * the app's first paint waited on HTML, then the bundle, then a dozen API calls, then a render.
  * The Worker has signed the person in and authorized the library for that same URL already, so
  * it makes those GET calls itself, through the same app with the same cookie (the same routes,
- * checks, limits and metering as if the browser had asked), and puts the answers in the shell as
+ * checks and limits as if the browser had asked), and puts the answers in the shell as
  * a JSON data block. The app's `api()` answers its first call to each of those URLs from it
  * (app/src/boot.ts) instead of the network, once.
  *

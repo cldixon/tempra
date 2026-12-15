@@ -297,16 +297,4 @@ describe("diagram_unrendered (TEMPRA-167)", () => {
     ]);
     expect(codes(await w.lintOf("a.md"))).toEqual(["diagram_unrendered"]);
   });
-
-  test("renders are metered against the writer's account", async () => {
-    const w = world();
-    // The double does not meter; the service client does.
-    const metered: string[] = [];
-    w.deps.renderDiagram = serviceRenderer({ render: async () => ({ svg: "<svg></svg>" }) }, (e) =>
-      metered.push(`${e.kind}:${e.account}:${e.library}`),
-    );
-    await w.put("d.md", fence(GOOD));
-    await w.settled();
-    expect(metered).toEqual(["render:owner:lib-1"]);
-  });
 });

@@ -344,14 +344,18 @@ describe("OAuth for MCP clients", () => {
       done.headers.get("Location") ?? "",
       flow.verifier,
     );
+    const limited: string[] = [];
+    s.deps.rateLimit = async (kind, key) => {
+      if (kind === "write") limited.push(key);
+      return true;
+    };
     const { call } = await mcp(friend.app, tokens.access_token);
     expect((await call("start")).text).toContain("# Library owner/demo");
     const note = "---\ntype: Note\n---\nFrom the friend's agent.\n";
     expect((await call("write", { path: "f.md", content: note })).isError).toBe(false);
-    // Their writes count against their own account, not the owner's.
-    const writes = s.usage.filter((e) => e.kind === "write").map((e) => e.account);
-    expect(writes).toContain("friend");
-    expect(writes).not.toContain("owner");
+    // Their writes count against their own account's write limit, not the owner's.
+    expect(limited).toContain("friend");
+    expect(limited).not.toContain("owner");
     expect(await apps(friend.app)).toMatchObject([{ libraries: ["owner/demo"] }]);
 
     // Lowered to read: the same connection reads and comments, and cannot write.

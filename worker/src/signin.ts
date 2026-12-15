@@ -109,7 +109,7 @@ function notSignedIn(req: Request): Response {
 export async function sendLink(
   req: Request,
   env: Cloudflare.Env,
-  d: Pick<Deps, "mailer" | "meter">,
+  d: Pick<Deps, "mailer">,
   msg: { to: string; subject: string; text: string; html?: string; link: string },
 ): Promise<string | null> {
   // Local dev shows the link even when a mailer is bound, so nothing real is sent from cf dev.
@@ -122,7 +122,6 @@ export async function sendLink(
     // Not queued (TEMPRA-89): the person is waiting on the page, which must say at once when the
     // link could not be sent. One retry after a short pause covers a passing failure.
     await sendNow(d.mailer, { to: msg.to, subject: msg.subject, text: msg.text, html: msg.html });
-    d.meter?.({ kind: "email", account: msg.to });
     return "";
   } catch (e) {
     console.error(JSON.stringify({ mail_failed: msg.subject, error: String(e) }));

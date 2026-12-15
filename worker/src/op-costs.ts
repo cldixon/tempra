@@ -3,10 +3,10 @@ import { FTS_TABLES, READ_FLUSH_TABLES, type RowCost, rowsTo } from "./store/sql
 import type { WriteOp } from "./store/store";
 
 /**
- * What each operation costs (TEMPRA-228, tempra-dev v2/operation-costs; the price table and cost report are costs.ts): the rows each Library DO
- * call read and wrote (the Durable Object's own counts, `RowTally`) and its round trip from the
- * Worker, summed over one MCP tool call or REST request and metered under the tool's or route's
- * name. Free of Worker APIs.
+ * What each operation costs (TEMPRA-228, tempra-dev: service/performance): the rows each Library
+ * DO call read and wrote (the Durable Object's own counts, `RowTally`) and its round trip from the
+ * Worker, summed over one MCP tool call or REST request and returned in `X-Tempra-Cost` when the
+ * caller asks (`bun run agents`). Free of Worker APIs.
  */
 
 /** One Library DO call's cost, as the Worker saw it. */
@@ -129,15 +129,4 @@ export function withCostHeader(req: Request, res: Response, c: RequestCost): Res
   const out = new Response(res.body, res);
   out.headers.set(COST_HEADER, costHeader(c));
   return out;
-}
-
-/** The tool an MCP request calls (a batch's first), or the method of one that calls none. */
-export function mcpOp(body: unknown): string {
-  const msgs = Array.isArray(body) ? body : [body];
-  const call = msgs.find((m) => (m as { method?: string })?.method === "tools/call") as
-    | { params?: { name?: unknown } }
-    | undefined;
-  if (call) return `mcp:${String(call.params?.name ?? "")}`;
-  const first = msgs[0] as { method?: unknown } | undefined;
-  return `mcp:${String(first?.method ?? "")}`;
 }

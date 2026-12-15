@@ -100,8 +100,6 @@ export interface TempraSettings extends TempraFile {
   mailFrom?: string;
   inboundMail?: { zone: string; routes: { address: string; to: "operator" }[] };
   edgeRules?: { zone: string };
-  /** Analytics Engine dataset for metering; `<worker>_usage` unless set. */
-  usage?: string;
   /** Rate-limit namespace ids; derived from the Worker's name unless set (`limiterNamespaces`). */
   limiters?: { write: string; request: string; session: string };
   /** False: no daily sweep and digest. */
@@ -109,7 +107,7 @@ export interface TempraSettings extends TempraFile {
 }
 
 /**
- * A deployment with every name resolved: what scripts read (scripts/cf.ts, costs.ts, admin.ts),
+ * A deployment with every name resolved: what scripts read (scripts/cf.ts, admin.ts),
  * render/ reads, and what `workerConfig` builds the Worker from.
  */
 export interface Deployment {
@@ -138,7 +136,6 @@ export interface Deployment {
   mailFrom?: string;
   inboundMail?: { zone: string; routes: { address: string; to: "operator" }[] };
   edgeRules?: { zone: string };
-  usage: string;
   limiters: { write: string; request: string; session: string };
   cron?: false;
 }
@@ -186,11 +183,6 @@ export function limiterNamespaces(worker: string): {
 } {
   const base = LIMITER_BASE + (fnv1a(worker) % LIMITER_SLOTS) * 4;
   return { write: String(base), request: String(base + 1), session: String(base + 2) };
-}
-
-/** Analytics Engine dataset names take letters, digits and underscores. */
-function datasetName(worker: string): string {
-  return `${worker.replace(/[^A-Za-z0-9_]/g, "_")}_usage`;
 }
 
 const ACCESS_DOMAIN = ".cloudflareaccess.com";
@@ -251,7 +243,6 @@ export function resolveDeployment(s: TempraSettings): Deployment {
     ...(mailFrom && { mailFrom }),
     ...(s.inboundMail && { inboundMail: s.inboundMail }),
     ...(s.edgeRules && { edgeRules: s.edgeRules }),
-    usage: s.usage ?? datasetName(w),
     limiters: s.limiters ?? limiterNamespaces(w),
     ...(s.cron === false && { cron: false as const }),
   };
@@ -272,7 +263,7 @@ export function workerConfig(
     // fonts under /_design/, /favicon.svg, written by the app's build (app/build.ts) with a
     // `_headers` file; the directory is `assetsDirectory` in wrangler.config.ts. Cloudflare
     // serves a request that matches a file before the Worker runs, so they are neither in the
-    // Worker's script nor counted or metered by it; anything else reaches the Worker.
+    // Worker's script nor counted or limited by it; anything else reaches the Worker.
     assets: { htmlHandling: "none" as const, notFoundHandling: "none" as const },
 
     // The deployment's host, its aliases and its redirects (TEMPRA-276, src/hosts.ts). With a
@@ -397,9 +388,6 @@ export function workerConfig(
         namespace: d.limiters.session,
         simple: { limit: SESSION_REQUESTS_PER_MINUTE, period: 60 },
       }),
-
-      // Metering: one data point per request, write and email (v2 spec: Metering).
-      USAGE: bindings.analyticsEngineDataset({ name: d.usage }),
 
       MAIL_FROM: bindings.text(d.mailFrom ?? ""),
       // Links in mail sent from the crons, which have no request to take an origin from. On
