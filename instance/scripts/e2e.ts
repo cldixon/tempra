@@ -119,17 +119,21 @@ try {
   });
 
   await step("the instance answers", async () => {
-    // A new workers.dev hostname can take a little while to resolve everywhere.
+    // A new workers.dev hostname can take a little while to resolve everywhere, and for a moment
+    // some requests still get Cloudflare's own 404 after the first 200: three in a row counts.
     let last = "";
+    let good = 0;
     for (let i = 0; i < 40; i++) {
       try {
         const r = await fetch(`${url}/healthz`);
-        if (r.ok) return;
+        good = r.ok ? good + 1 : 0;
+        if (good === 3) return;
         last = `status ${r.status}`;
       } catch (e) {
+        good = 0;
         last = (e as Error).message;
       }
-      await Bun.sleep(3000);
+      await Bun.sleep(good ? 1000 : 3000);
     }
     throw new Error(`${url}/healthz never answered 200: ${last}`);
   });
