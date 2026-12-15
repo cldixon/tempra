@@ -77,6 +77,19 @@
         }),
     });
   }
+  /** Removes a passkey after asking: it no longer signs this account in. */
+  const removePasskey = (id: string) =>
+    c.confirm({
+      title: "Remove this passkey?",
+      body: passkeyBody,
+      action: "Remove",
+      run: () =>
+        action.run(async () => {
+          await api(`/api/v1/account/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" });
+          notice = "Removed the passkey.";
+          loaded.reload();
+        }),
+    });
   const endSession = (id: string) =>
     action.run(async () => {
       await api(`/api/v1/account/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -91,6 +104,10 @@
     });
   }
 </script>
+
+{#snippet passkeyBody()}
+  <p>It no longer signs you in here. Remove it from your device or password manager too.</p>
+{/snippet}
 
 {#snippet handleBody()}
   <p>
@@ -161,6 +178,39 @@
           Notifications, the bell at the top.
         </p>
       {/if}
+      <h2 id="passkeys">Passkeys</h2>
+      <p class="small muted">
+        A passkey signs you in without a link: your device or password manager keeps it.
+      </p>
+      {#if a.passkeys.length > 0}
+        <div class="table-wrap">
+          <table class="list">
+            <thead>
+              <tr>
+                <th>Passkey</th>
+                <th>Added</th>
+                <th>Last used</th>
+                <th>
+                  <span class="visually-hidden">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each a.passkeys as p (p.id)}
+                <tr>
+                  <td class="name">{p.name ?? "Passkey"}</td>
+                  <td class="when">{day(p.created)}</td>
+                  <td class="when">{#if p.last_used}<Moment ts={p.last_used} />{:else}never{/if}</td>
+                  <td>
+                    <Button disabled={action.busy} onclick={() => removePasskey(p.id)}>Remove…</Button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      <p><Button href="/sign-in/passkey/new?next=%2Faccount%23passkeys">Add a passkey</Button></p>
       <h2>Sessions</h2>
       <div class="table-wrap">
         <table class="list">

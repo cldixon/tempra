@@ -9,11 +9,12 @@
  * (TEMPRA-316) through cf, with the owner's own Cloudflare login or an API token: no token ever
  * reaches the Worker.
  *
- * The policy allows anyone who proves an email with the PIN. Access proves the email; the Worker
- * alone decides who is invited (src/access-signin.ts `admit`), so inviting someone needs no change
- * here. An application made with the older policy, which listed the allowed emails, is converged
- * to this one. The cost: every stranger who completes a PIN takes one of the Zero Trust plan's
- * seats (50 on the free plan) until removed.
+ * The policy allows the owner's email alone (TEMPRA-327, tempra-dev
+ * `decisions/passkeys-for-invited-people.md`): Access mails a PIN only to an email a policy allows,
+ * so a stranger never authenticates and never takes one of the Zero Trust plan's seats. Everyone
+ * else signs in with a link the owner shares and then a passkey, which need no change here, so
+ * inviting someone touches nothing in Access. An application made with an older policy (anyone
+ * with a PIN, or a list of invited emails) is converged to this one.
  */
 
 export type Api = (
@@ -32,6 +33,11 @@ export interface Want {
   host: string;
   /** The name on Access's sign-in page ("Log in to …"); the Worker's name when unset. */
   title?: string;
+  /**
+   * The owner's email, the one address the policy allows; null before the instance has an owner
+   * (setup's setup-code fallback), when the policy allows nobody until `access setup` runs again.
+   */
+  owner: string | null;
   /** How long Access's session for the path lasts; 5 minutes unless set. */
   sessionDuration?: string;
 }
@@ -202,8 +208,12 @@ export class ZeroTrustByHand extends Error {}
 
 // ------------------------------------------------------------------ the application
 
-/** The policy's include rule: anyone who signs in with the one-time PIN. */
-const anyoneWithPin = (otp: Idp) => [{ login_method: { id: otp.id } }];
+/**
+ * The policy's include rule: the owner's email; before there is an owner, the reserved domain
+ * `invalid` (RFC 2606), which no address has, since Access refuses a policy that includes nothing.
+ */
+export const allowed = (owner: string | null) =>
+  owner ? [{ email: { email: owner } }] : [{ email_domain: { domain: "invalid" } }];
 
 export async function ensureAccessApp(api: Api, want: Want, dryRun = false): Promise<Ensured> {
   const changes: string[] = [];
@@ -227,16 +237,19 @@ export async function ensureAccessApp(api: Api, want: Want, dryRun = false): Pro
         })) as Idp);
   }
 
-  // One reusable policy for the instance's sign-in. An older one listing emails is converged.
+  // One reusable policy for the instance's sign-in. An older one (anyone with a PIN, or a list of
+  // invited emails) is converged.
   const policyName = `${want.worker}: sign-in`;
   const policyBody = {
     name: policyName,
     decision: "allow",
-    include: anyoneWithPin(otp),
+    include: allowed(want.owner),
     exclude: [],
     require: [],
   };
-  const who = "anyone with a one-time PIN; Tempra decides who is invited";
+  const who = want.owner
+    ? `only ${want.owner}, the owner; invited people sign in with links and passkeys`
+    : "nobody until the instance has an owner";
   const policies = (await api("GET", "/access/policies")) as PolicyRecord[];
   let policy = policies.find((p) => p.name === policyName);
   if (!policy) {

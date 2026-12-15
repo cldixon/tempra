@@ -901,13 +901,13 @@ describe("setup: one command, one deploy, then sign in", () => {
     );
   });
 
-  test("the Access policy admits anyone with a PIN; the Worker decides who is invited", async () => {
+  test("the Access policy admits the owner alone; invited people use links and passkeys (TEMPRA-327)", async () => {
     const h = harness();
     await main(["setup", "--email", "owner@example.com"], h.ctx);
     expect(h.cloud.state.policies[0]).toMatchObject({
       name: "acme-docs: sign-in",
       decision: "allow",
-      include: [{ login_method: { id: "otp" } }],
+      include: [{ email: { email: "owner@example.com" } }],
     });
   });
 
@@ -976,12 +976,12 @@ describe("setup: one command, one deploy, then sign in", () => {
     expect(h.out()).toContain("Access is as it should be");
   });
 
-  test("an application whose policy lists emails is converged to the PIN policy, once", async () => {
+  test("a policy that admits anyone with a PIN is converged to the owner alone, once", async () => {
     const listed = {
       id: "pol-old",
       name: "acme-docs: sign-in",
       decision: "allow",
-      include: [{ email: { email: "owner@example.com" } }, { email: { email: "bob@example.com" } }],
+      include: [{ login_method: { id: "otp" } }],
       exclude: [],
       require: [],
     };
@@ -1014,7 +1014,10 @@ describe("setup: one command, one deploy, then sign in", () => {
       "update policy",
     ]);
     expect(h.cloud.state.policies).toEqual([
-      expect.objectContaining({ id: "pol-old", include: [{ login_method: { id: "otp" } }] }),
+      expect.objectContaining({
+        id: "pol-old",
+        include: [{ email: { email: "owner@example.com" } }],
+      }),
     ]);
     expect(h.cloud.state.apps).toHaveLength(1);
     const before = h.cloud.events.length;
@@ -1022,16 +1025,18 @@ describe("setup: one command, one deploy, then sign in", () => {
     expect(changes({ cloud: { events: h.cloud.events.slice(before) } })).toEqual([]);
   });
 
-  test("access setup converges it the same way, and access sync is no longer needed", async () => {
+  test("access setup before there is an owner admits nobody; access sync is no longer needed", async () => {
     const listed = {
       id: "pol-old",
       name: "acme-docs: sign-in",
       decision: "allow",
-      include: [{ email: { email: "owner@example.com" } }],
+      include: [{ login_method: { id: "otp" } }],
     };
     const h = harness({ policies: [listed] });
     expect(await main(["access", "setup"], h.ctx)).toBe(0);
-    expect(h.cloud.state.policies[0]).toMatchObject({ include: [{ login_method: { id: "otp" } }] });
+    expect(h.cloud.state.policies[0]).toMatchObject({
+      include: [{ email_domain: { domain: "invalid" } }],
+    });
     expect(h.saved().access).toEqual({ team: "acme.cloudflareaccess.com", aud: "aud123" });
     expect(h.out()).toContain("bun run deploy");
 

@@ -240,6 +240,7 @@ describe("the Account page and mail (TEMPRA-245)", () => {
     actor: "human:ann",
     theme: "system",
     sessions: [],
+    passkeys: [],
     usage: { libraries: 1, tokens: 0 },
     limits: { libraries: 10, tokens: 20 },
   };
@@ -277,6 +278,63 @@ describe("the Account page and mail (TEMPRA-245)", () => {
     expect(text(host)).toContain(
       "You own this Tempra, so your account stays as long as it does. To delete the whole instance, run bun run destroy in its folder.",
     );
+  });
+});
+
+describe("the Account page's passkeys (TEMPRA-327)", () => {
+  const ACCOUNT = {
+    email: "bob@example.com",
+    handle: "bob",
+    name: null,
+    actor: "human:bob",
+    theme: "system",
+    sessions: [],
+    usage: { libraries: 0, tokens: 0 },
+    limits: { libraries: 10, tokens: 20 },
+    mail: false,
+    owner: false,
+  };
+
+  test("none yet: a word on what one is, and a link to add one", async () => {
+    cache.drop("account");
+    restore = serve({ "/api/v1/account": { ...ACCOUNT, passkeys: [] } });
+    const { host } = draw(Account, { done: null });
+    await settle(10);
+    expect(host.querySelector("h2#passkeys")?.textContent).toBe("Passkeys");
+    expect(host.querySelector("#passkeys + p")?.textContent?.trim()).toContain(
+      "A passkey signs you in without a link",
+    );
+    const add = [...host.querySelectorAll("a.button")].find(
+      (a) => a.textContent === "Add a passkey",
+    );
+    expect(add?.getAttribute("href")).toBe("/sign-in/passkey/new?next=%2Faccount%23passkeys");
+  });
+
+  test("each passkey with when it was added and used; removing one asks first", async () => {
+    cache.drop("account");
+    restore = serve({
+      "/api/v1/account": {
+        ...ACCOUNT,
+        passkeys: [
+          { id: "k1", name: "iCloud Keychain", created: "2026-12-01T00:00:00Z", last_used: null },
+        ],
+      },
+    });
+    const { host } = draw(Account, { done: null });
+    await settle(10);
+    const row = [...host.querySelectorAll("table.list tbody tr")].find((tr) =>
+      text(tr).includes("iCloud Keychain"),
+    );
+    expect(row).toBeDefined();
+    expect(text(row as Element)).toContain("never");
+    const remove = [...(row as Element).querySelectorAll("button")].find(
+      (b) => b.textContent === "Remove…",
+    );
+    remove?.click();
+    await settle();
+    const dialog = document.querySelector("dialog");
+    expect(dialog?.querySelector("h2")?.textContent).toBe("Remove this passkey?");
+    expect(text(dialog as Element)).toContain("It no longer signs you in here.");
   });
 });
 
@@ -386,9 +444,10 @@ describe("the instance's settings (TEMPRA-323)", () => {
       "Per-minute limits: on",
     ]);
     expect(host.querySelector<HTMLInputElement>('input[name="daily_usd"]')?.value).toBe("5");
-    // No mail: the page says what to send an invited person, the address to copy.
-    expect(text(host)).toContain("This instance sends no email");
-    expect(host.querySelector(".copy-field code")?.textContent).toBe(`${location.origin}/`);
+    // No mail: invitations are links the owner sends; no link shows until one is made.
+    expect(text(host)).toContain("Each invitation gives you a link to send.");
+    expect(host.querySelector(".copy-field")).toBeNull();
+    expect(rows[1]).toContain("Sign-in link");
     const cells = (tr: Element) => [...tr.querySelectorAll("td")].map(text).join(" ");
     expect([...host.querySelectorAll("table.activity tbody tr")].map(cells)).toEqual([
       "People 1 2 2",
@@ -405,7 +464,7 @@ describe("the instance's settings (TEMPRA-323)", () => {
     );
   });
 
-  test("with mail on, no word about sending the address by hand", async () => {
+  test("with mail on, the link is mailed too", async () => {
     cache.drop("instance");
     restore = serve({
       ...INSTANCE,
@@ -415,19 +474,17 @@ describe("the instance's settings (TEMPRA-323)", () => {
     });
     const { host } = draw(Instance, {});
     await settle(10);
-    expect(text(host)).not.toContain("This instance sends no email");
+    expect(text(host)).toContain("Each invitation gives you a link to send, and mails it too.");
     expect(host.querySelector(".copy-field")).toBeNull();
   });
 
-  test("after an invitation that mailed nothing, what to send them", () => {
-    const at = "https://docs.acme.dev";
-    expect(invitedWords("a@b.co", "no_mail", "access", at)).toBe(
-      "Invited a@b.co. This instance sends no email. Send them https://docs.acme.dev: they sign in there with this address, and Cloudflare mails them a one-time PIN.",
+  test("after an invitation, the words say whether the link went out by mail", () => {
+    expect(invitedWords("a@b.co", "no_mail")).toBe("Invited a@b.co. Send them the link below.");
+    expect(invitedWords("a@b.co", "mail_failed")).toBe(
+      "Invited a@b.co, but the email did not go out. Send them the link below.",
     );
-    expect(invitedWords("a@b.co", "mail_failed", "email", at)).toBe(
-      "Invited a@b.co, but the email did not go out. Send them https://docs.acme.dev: they sign in there with this address.",
-    );
-    expect(invitedWords("a@b.co", "invited", "email", at)).toContain("They have an email");
+    expect(invitedWords("a@b.co", "invited")).toContain("They have an email");
+    expect(invitedWords("a@b.co", "already")).toContain("a new link");
     expect(mailOn(null)).toBe(false);
   });
 

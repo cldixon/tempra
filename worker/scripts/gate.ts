@@ -5572,9 +5572,10 @@ async function privateToStrangers(): Promise<string[]> {
 
 /**
  * Sign-in through Cloudflare Access (TEMPRA-246). With email sign-in the Access path is a 404.
- * Then the same instance again with SIGNIN=access in its .dev.vars: `/sign-in` sends the browser
- * to the Access path, where local dev's form stands in for Access; an account the owner brought
- * in is signed in, a stranger is told the email has no invitation, and signing out ends the
+ * Then the same instance again with SIGNIN=access in its .dev.vars: `/sign-in` offers a passkey
+ * and links the owner to the Access path (TEMPRA-327); a sign-in link the owner makes signs an
+ * invited person in and asks for a passkey; at the Access path, where local dev's form stands in
+ * for Access, an account the owner brought in is signed in, a stranger is told the email has no invitation, and signing out ends the
  * session. Stops the gate's first cf dev, so it runs last.
  */
 async function accessSignIn(): Promise<string[]> {
@@ -5600,10 +5601,39 @@ async function accessSignIn(): Promise<string[]> {
   });
   try {
     await waitForHealth();
+    // The sign-in page offers a passkey, and the owner's way in through Access (TEMPRA-327).
     const sent = await fetch(`${base}/sign-in?next=%2Fagents`, { redirect: "manual" });
-    const to = sent.headers.get("Location");
-    if (sent.status !== 303 || to !== `${ACCESS}?next=%2Fagents`) {
-      problems.push(`/sign-in in access mode: ${sent.status} to ${to}`);
+    const page = await sent.text();
+    if (
+      sent.status !== 200 ||
+      !page.includes('id="passkey-sign-in"') ||
+      !page.includes(`href="${ACCESS}?next=%2Fagents"`) ||
+      !(sent.headers.get("Content-Security-Policy") ?? "").includes("script-src 'self'")
+    ) {
+      problems.push(`/sign-in in access mode: ${sent.status}, not the passkey page`);
+    }
+    const script = await fetch(`${base}/sign-in/passkey.js`);
+    if (script.status !== 200 || !(await script.text()).includes("passkey-sign-in")) {
+      problems.push(`/sign-in/passkey.js: ${script.status}`);
+    }
+    // Someone else comes in by a sign-in link the owner made, and is asked for a passkey.
+    const made = await apiAs(devCookie, "/api/v1/instance/people/access/link", "POST", {});
+    const { link } = (await made.json().catch(() => ({}))) as { link?: string };
+    const t = link ? (new URL(link).searchParams.get("t") ?? "") : "";
+    const used = await fetch(`${base}/sign-in/link`, {
+      method: "POST",
+      headers: { Origin: base },
+      body: new URLSearchParams({ t, next: "/agents" }),
+      redirect: "manual",
+    });
+    if (
+      made.status !== 201 ||
+      used.status !== 303 ||
+      used.headers.get("Location") !== "/sign-in/passkey/new?next=%2Fagents"
+    ) {
+      problems.push(
+        `a sign-in link in access mode: ${made.status}, then ${used.status} to ${used.headers.get("Location")}`,
+      );
     }
     const form = await fetch(`${base}${ACCESS}?next=%2Fagents`, { redirect: "manual" });
     if (form.status !== 200 || !(await form.text()).includes(`action="${ACCESS}"`)) {

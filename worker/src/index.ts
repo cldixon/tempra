@@ -21,6 +21,7 @@ import type { ModelClient } from "./managed/turn";
 import { d1Notifications } from "./notify";
 import { devMailer, flushMail } from "./notify-mail";
 import { optional, warnOnce } from "./parts";
+import { d1Passkeys } from "./passkeys";
 import { queueKind } from "./queue-kind";
 import { listRestores, RESTORE_ID, restoresPrefix } from "./recovery";
 import { type RenderService, servicePoster, serviceRenderer } from "./render";
@@ -224,6 +225,7 @@ const depsFor = (env: Env): Deps => {
     authenticate,
     accounts: invalidatingAccounts(d1Accounts(db), authCache),
     sessions: d1Sessions(db, Date.now, authCache),
+    passkeys: d1Passkeys(db),
     authCache,
     mailer: mailerFor(env),
     outbox: mailOutbox(env),

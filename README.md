@@ -32,9 +32,9 @@ any time with `bun run setup`; it changes nothing that is already right. For a r
 `--worker`, `--domain` and `--email` answer the three questions.
 
 **Sign in.** Open the URL and sign in with your email: Cloudflare Access mails you a one-time PIN,
-at one path of the instance, `/sign-in/access`. Access lets anyone prove an email; the instance
-itself admits only its owner and the people invited. A Zero Trust organization is free for up to
-50 people, and each person who completes a PIN takes one of those seats.
+at one path of the instance, `/sign-in/access`. Access admits only the owner, so it mails no one
+else a PIN and the instance uses one of the 50 free Zero Trust seats, yours. Everyone else signs in
+with a link you send them, then adds a passkey for next time.
 
 **No email given** (no terminal, or CI): setup prints a one-time **setup code** instead. Open
 `/claim` on your instance and enter it with your email to become the owner.
@@ -42,9 +42,10 @@ itself admits only its owner and the people invited. A Zero Trust organization i
 **Invite people.** As the owner, open Instance from the avatar's menu and invite an email there, or
 invite an email to one of your libraries (its Settings, Members). The Instance page also sets who
 may create libraries; by default an invited person works only in libraries shared with them. An
-invitation works at once: nothing needs deploying. Without mail, the Instance page shows the address
-to send them; they sign in there with the email you invited. They connect their own agents over
-OAuth.
+invitation works at once: nothing needs deploying. Each invitation gives you a sign-in link to send
+(mailed too when the instance sends mail): it signs them in once, within 7 days, then asks them to
+add a passkey. Someone with no passkey on a device gets a new link from Sign-in link, beside their
+name. They connect their own agents over OAuth.
 
 **Mail (optional).** On its own domain, `bun run mail setup` onboards the domain for Cloudflare
 Email Sending, adds its DNS records when the zone is in your account, creates the mail queue and

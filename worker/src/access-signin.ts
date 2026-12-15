@@ -11,7 +11,7 @@ import type { Deps } from "./app";
 import { esc, messageBody, type Onward } from "./oauth/pages";
 import { fromThisSite } from "./origin";
 import { readCookie, SESSION_COOKIE, safeNext, sessionCookie } from "./session";
-import { devSignIn, EMAIL, html, NOT_INVITED, toClaim } from "./signin";
+import { devSignIn, EMAIL, html, NOT_INVITED, passkeySignInPage, toClaim } from "./signin";
 
 /**
  * Sign-in through Cloudflare Access (TEMPRA-246, tempra-dev `service/accounts.md`). When an
@@ -19,13 +19,14 @@ import { devSignIn, EMAIL, html, NOT_INVITED, toClaim } from "./signin";
  * Tempra keeps its own session everywhere else: nothing else is behind Access, so the app's pages,
  * the API, MCP, OAuth's endpoints, uploads and static files work as they do with email sign-in.
  *
- * `/sign-in` sends the browser here, keeping `next`. Access signs the person in at the edge and
- * passes the request on with its token; this handler checks the token (access.ts), takes the
- * email from it and lets `admit` decide, as email sign-in would: an account is signed in, an
- * invited email gets its account, anyone else is told the email has no invitation, with no
- * account made. The Worker is the only gate: Access's policy lets in anyone who proves an email
- * with a one-time PIN (tempra-dev `service/instances.md`, People), so who is invited is decided
- * here and nowhere else.
+ * Access's policy lets only the owner's email through (TEMPRA-327, tempra-dev
+ * `decisions/passkeys-for-invited-people.md`), so no stranger is mailed a PIN or takes a Zero
+ * Trust seat. `/sign-in` offers everyone else a passkey, or a link the owner made for them
+ * (`/sign-in/link`, which works in both modes), and links the owner on to this path. Here Access
+ * has signed the person in at the edge and passed the request on with its token; this handler
+ * checks the token (access.ts), takes the email from it and lets `admit` decide, as email sign-in
+ * would: an account is signed in, an invited email gets its account, anyone else is told the
+ * email has no invitation, with no account made.
  *
  * Local dev and tests: with DEV_SIGNIN=1 on a loopback host, a request without a token gets a
  * small form that signs in as the email typed (POST to the same path), never anywhere else.
@@ -96,16 +97,11 @@ export function accountsDoor(
 /** The team's keys for this isolate, unless the deps bring their own (tests). */
 const isolateKeys = fetchedKeys();
 
-const SIGN_IN_PAGES = ["/sign-in", "/sign-in/code", "/sign-in/link"];
+/** Email sign-in's pages that Access mode answers itself; `/sign-in/link` works in both modes. */
+const SIGN_IN_PAGES = ["/sign-in", "/sign-in/code"];
 
-const toAccess = (next: string) =>
-  new Response(null, {
-    status: 303,
-    headers: {
-      Location: next === "/" ? ACCESS_PATH : `${ACCESS_PATH}?next=${encodeURIComponent(next)}`,
-      "Cache-Control": "no-store",
-    },
-  });
+const signInPath = (next: string) =>
+  next === "/" ? "/sign-in" : `/sign-in?next=${encodeURIComponent(next)}`;
 
 function signedInTo(secret: string, next: string): Response {
   return new Response(null, {
@@ -164,7 +160,8 @@ export function registerAccessSignIn<E extends AppEnv>(
   app: Hono<E>,
   deps: (env: Cloudflare.Env) => Deps,
 ) {
-  // Email sign-in's pages, its old links included, send the browser to Access instead.
+  // `/sign-in` offers a passkey, a link from the owner, or (for the owner) Access (TEMPRA-327);
+  // the code page has nothing to do here and goes back to it.
   for (const path of SIGN_IN_PAGES) {
     app.use(path, async (c, next: Next) => {
       if (signinMode(c.env) !== "access") return next();
@@ -176,7 +173,13 @@ export function registerAccessSignIn<E extends AppEnv>(
       if (c.req.method === "GET" && secret && (await deps(c.env).sessions.user(secret))) {
         return c.redirect(want, 302);
       }
-      return toAccess(want);
+      if (c.req.method === "GET" && path === "/sign-in")
+        return passkeySignInPage(want, ACCESS_PATH);
+      // Email sign-in's posts and its code page send no mail here: back to the page, 303.
+      return new Response(null, {
+        status: 303,
+        headers: { Location: signInPath(want), "Cache-Control": "no-store" },
+      });
     });
   }
 

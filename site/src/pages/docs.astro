@@ -79,9 +79,8 @@ const CLAUDE_CODE = `claude mcp add --transport http tempra https://<your-host>/
   <h2 id="sign-in">Sign in</h2>
   <p>
     Open the URL and sign in with your email: Cloudflare Access mails you a one-time PIN. Access
-    lets anyone prove an email; the instance itself admits only you and the people you invite. A
-    Zero Trust organization is free for up to 50 people, and each person who completes a PIN takes
-    one of those seats.
+    admits only you, the owner, so it mails no one else a PIN and the instance takes one of the 50
+    free Zero Trust seats. Everyone else signs in with a link you send them, then a passkey.
   </p>
   <p>
     If setup was given no email (no terminal, or CI), it prints a one-time setup code instead: open
@@ -92,6 +91,9 @@ const CLAUDE_CODE = `claude mcp add --transport http tempra https://<your-host>/
   <p>
     Open Instance from your avatar's menu and invite an email there, or invite an email to one of
     your libraries (its Settings, Members). An invitation works at once; nothing needs deploying.
+    Each one gives you a sign-in link to send: it signs them in once, within 7 days, then asks
+    them to add a passkey for next time. Someone with no passkey on a device gets a new link from
+    Sign-in link, beside their name.
     By default an invited person works only in the libraries shared with them; the Instance page
     sets who may create libraries.
   </p>

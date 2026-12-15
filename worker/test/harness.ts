@@ -38,6 +38,7 @@ import {
   queueOutbox,
 } from "../src/mail-queue";
 import { d1Notifications } from "../src/notify";
+import { d1Passkeys } from "../src/passkeys";
 import type { RestoreRecord } from "../src/recovery";
 import { d1Sessions, SESSION_COOKIE } from "../src/session";
 import type { ReadSurface } from "../src/store/reads";
@@ -359,6 +360,7 @@ export function setup(
   const authCache = opts.authCache ? new AuthCache() : undefined;
   const accounts = authCache ? invalidatingAccounts(d1Accounts(d1), authCache) : d1Accounts(d1);
   const sessions = d1Sessions(d1, Date.now, authCache);
+  const passkeys = d1Passkeys(d1);
   const notifications = d1Notifications(d1);
   const outbox: {
     to: string;
@@ -490,6 +492,7 @@ export function setup(
     accounts,
     authCache,
     sessions,
+    passkeys,
     notifications,
     async destroyLibrary(doId) {
       stores.delete(doId);
@@ -617,6 +620,7 @@ export function setup(
     accounts,
     authCache,
     sessions,
+    passkeys,
     notifications,
     outbox,
     mailQueue,

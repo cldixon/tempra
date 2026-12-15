@@ -1,9 +1,11 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import type { Context, Hono } from "hono";
 import { checkName, checkTheme, themeOf, type User } from "./accounts";
 import type { Deps } from "./app";
 import { deleteAccount } from "./lifecycle";
 import { renderMail } from "./mail-template";
+import { addOptions, addPasskey, PasskeyError, siteOf } from "./passkeys";
 import {
   clearedSessionCookie,
   LINK_MINUTES,
@@ -55,11 +57,12 @@ export function registerAccountApi(
     const secret = readCookie(c.req.raw, SESSION_COOKIE);
     const current = secret ? sessionId(secret) : null;
     // The session's user carries no name (TEMPRA-54); the account's row does.
-    const [sessions, usage, account, instance] = await Promise.all([
+    const [sessions, usage, account, instance, passkeys] = await Promise.all([
       d.sessions.list(user.id),
       d.accounts.usage(user.id),
       d.accounts.account(user.id),
       d.accounts.instance(),
+      d.passkeys.list(user.id),
     ]);
     return c.json({
       email: user.email,
@@ -68,6 +71,7 @@ export function registerAccountApi(
       actor: user.actor,
       theme: themeOf(user.theme),
       sessions: sessions.map((s) => ({ ...s, current: s.id === current })),
+      passkeys,
       usage,
       // Whether this instance sends mail (TEMPRA-245: mail is opt-in), so the page promises
       // only what will arrive; and whether this is the instance's owner, whose account stays.
@@ -145,6 +149,50 @@ export function registerAccountApi(
       throw new StoreError(502, "mail_failed", "Could not send email. Try again later.");
     // Local dev shows the link instead of mailing it.
     return c.json({ sent_to: email, ...(sent && { dev_link: sent }) });
+  });
+
+  // ---------------------------------------------------------------- passkeys (TEMPRA-327)
+
+  const passkeyFailed = (e: unknown): never => {
+    if (e instanceof PasskeyError) {
+      throw new StoreError(e.code === "too_many" ? 409 : 400, e.code, e.message);
+    }
+    throw e;
+  };
+
+  app.get("/api/v1/account/passkeys", async (c) => {
+    const { d, user } = await person(c);
+    return c.json({ passkeys: await d.passkeys.list(user.id) });
+  });
+
+  // A challenge for adding a passkey to this account, as WebAuthn's creation options.
+  app.post("/api/v1/account/passkeys/options", async (c) => {
+    const { d, user } = await person(c);
+    return c.json(await addOptions(d.passkeys, siteOf(c.req.url), user).catch(passkeyFailed));
+  });
+
+  app.post("/api/v1/account/passkeys", async (c) => {
+    const { d, user } = await person(c);
+    const b = await body<{ response: RegistrationResponseJSON; name: string }>(c);
+    if (!b.response || typeof b.response !== "object") {
+      throw new StoreError(400, "bad_request", "Send the browser's answer as `response`.");
+    }
+    const added = await addPasskey(
+      d.passkeys,
+      siteOf(c.req.url),
+      user,
+      b.response,
+      typeof b.name === "string" ? b.name : null,
+    ).catch(passkeyFailed);
+    return c.json(added, 201);
+  });
+
+  app.delete("/api/v1/account/passkeys/:id", async (c) => {
+    const { d, user } = await person(c);
+    if (!(await d.passkeys.remove(user.id, c.req.param("id")))) {
+      throw new StoreError(404, "not_found", "No such passkey.");
+    }
+    return c.body(null, 204);
   });
 
   app.delete("/api/v1/account/sessions/:id", async (c) => {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   type Api,
+  allowed,
   cfApi,
   cloudflareApi,
   ensureAccessApp,
@@ -77,9 +78,14 @@ function fakeAccess(
   return { api, state, writes };
 }
 
-const WANT: Want = { worker: "acme-docs", host: "docs.acme.example", title: "Acme docs" };
+const WANT: Want = {
+  worker: "acme-docs",
+  host: "docs.acme.example",
+  title: "Acme docs",
+  owner: "owner@acme.example",
+};
 
-/** The policy an instance had before the Worker became the only gate: a list of emails. */
+/** The policy an instance had before TEMPRA-325: a list of the owner's and invited emails. */
 const LISTED_POLICY = {
   id: "pol-old",
   name: "acme-docs: sign-in",
@@ -94,7 +100,7 @@ describe("the Access application for an instance's sign-in (TEMPRA-246)", () => 
     expect(SIGN_IN_PATH).toBe(ACCESS_PATH);
   });
 
-  test("a fresh account gets the PIN login, a policy for anyone with a PIN, and the one-path app", async () => {
+  test("a fresh account gets the PIN login, a policy for the owner alone, and the one-path app", async () => {
     const f = fakeAccess();
     const got = await ensureAccessApp(f.api, WANT);
     expect(got.team).toBe("acme.cloudflareaccess.com");
@@ -108,8 +114,8 @@ describe("the Access application for an instance's sign-in (TEMPRA-246)", () => 
     expect(policy).toEqual({
       name: "acme-docs: sign-in",
       decision: "allow",
-      // Access proves the email; the Worker decides who is invited.
-      include: [{ login_method: { id: "idp-1" } }],
+      // Only the owner is mailed a PIN, so no stranger takes a seat (TEMPRA-327).
+      include: [{ email: { email: "owner@acme.example" } }],
       exclude: [],
       require: [],
     });
@@ -126,18 +132,40 @@ describe("the Access application for an instance's sign-in (TEMPRA-246)", () => 
     });
   });
 
-  test("a policy that lists emails is converged to the PIN policy, in place, once", async () => {
-    const f = fakeAccess({ idps: [{ id: "otp", type: "onetimepin" }], policies: [LISTED_POLICY] });
-    const first = await ensureAccessApp(f.api, WANT);
-    expect(first.changes[0]).toContain('correct the policy "acme-docs: sign-in"');
-    expect(f.writes[0]?.slice(0, 2)).toEqual(["PUT", "/access/policies/pol-old"]);
-    expect(f.state.policies).toEqual([
-      expect.objectContaining({ id: "pol-old", include: [{ login_method: { id: "otp" } }] }),
-    ]);
-    f.writes.length = 0;
-    const again = await ensureAccessApp(f.api, WANT);
-    expect(again.changes).toEqual([]);
-    expect(f.writes).toEqual([]);
+  test("an older policy (invited emails, or anyone with a PIN) is converged to the owner's, in place, once", async () => {
+    const anyone = { ...LISTED_POLICY, include: [{ login_method: { id: "otp" } }] };
+    for (const old of [LISTED_POLICY, anyone]) {
+      const f = fakeAccess({ idps: [{ id: "otp", type: "onetimepin" }], policies: [old] });
+      const first = await ensureAccessApp(f.api, WANT);
+      expect(first.changes[0]).toContain('correct the policy "acme-docs: sign-in"');
+      expect(first.changes[0]).toContain("only owner@acme.example");
+      expect(f.writes[0]?.slice(0, 2)).toEqual(["PUT", "/access/policies/pol-old"]);
+      expect(f.state.policies).toEqual([
+        expect.objectContaining({
+          id: "pol-old",
+          include: [{ email: { email: "owner@acme.example" } }],
+        }),
+      ]);
+      f.writes.length = 0;
+      const again = await ensureAccessApp(f.api, WANT);
+      expect(again.changes).toEqual([]);
+      expect(f.writes).toEqual([]);
+    }
+  });
+
+  test("before there is an owner the policy lets nobody through; once there is, the owner", async () => {
+    const f = fakeAccess();
+    const first = await ensureAccessApp(f.api, { ...WANT, owner: null });
+    expect(first.changes.join(" ")).toContain("nobody until the instance has an owner");
+    expect(f.state.policies[0]).toMatchObject({
+      include: [{ email_domain: { domain: "invalid" } }],
+    });
+    expect(allowed(null)).toEqual([{ email_domain: { domain: "invalid" } }]);
+    await ensureAccessApp(f.api, WANT);
+    expect(f.state.policies).toHaveLength(1);
+    expect(f.state.policies[0]).toMatchObject({
+      include: [{ email: { email: "owner@acme.example" } }],
+    });
   });
 
   test("running again changes nothing; a drifted app or policy is corrected", async () => {
