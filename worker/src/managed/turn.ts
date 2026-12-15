@@ -14,12 +14,12 @@ import { normalizePath } from "../format/paths";
 import type { Images } from "../images";
 import { appLinks, INSTRUCTIONS, type McpContext } from "../mcp/server";
 import { type NotifyDeps, notifying, postComment } from "../notify";
+import { admit, type RateLimitDeps, tokenAdmission, WRITE_TOOLS } from "../rate-limit";
 import type { RenderLintDeps } from "../render-lint";
 import type { CommentAction, ThreadView } from "../store/comments";
 import { StoreError } from "../store/errors";
 import type { ReadSurface } from "../store/reads";
 import type { RequestContext } from "../store/store";
-import { admit, tokenAdmission, type UsageDeps, WRITE_TOOLS } from "../usage";
 import {
   AGENT_ACTOR,
   AGENT_KEY,
@@ -99,7 +99,7 @@ export function pageExcerpt(markdown: string, quote: string | null, max: number)
 
 export type TurnDeps = NotifyDeps &
   RenderLintDeps &
-  UsageDeps & {
+  RateLimitDeps & {
     accounts: Accounts;
     managed?: ManagedDeps | null;
     /** The library as the token's caller: the agent's reads are presence on the feed. */
@@ -431,7 +431,6 @@ export async function runTurn(
       new Map((await d.accounts.agents(ids)).map((a) => [a.id, agentName(a)])),
     blobs: d.blobs,
     images: d.images,
-    meter: (e) => d.meter?.({ ...e, account: who.account }),
     origin: d.origin,
   };
   const mcp = new LocalMcp(ctx, agentTools(mayEdit));

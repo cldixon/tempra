@@ -175,7 +175,7 @@ describe("the owner's instance settings, over the API", () => {
     expect((await call(s.app, "/api/v1/instance/people/nobody", "DELETE")).status).toBe(404);
   });
 
-  test("activity is there without USAGE: it is counted from D1", async () => {
+  test("activity is counted from D1", async () => {
     const { s } = world();
     const r = await call(s.app, "/api/v1/instance/activity");
     expect(r.status).toBe(200);
@@ -186,7 +186,6 @@ describe("the owner's instance settings, over the API", () => {
 
   test("a member, a stranger, a token or a post from elsewhere gets nothing", async () => {
     const { s } = world();
-    Object.assign(s.env, { USAGE: { writeDataPoint() {} } });
     const reader = await s.accounts.user("reader@example.com");
     await s.accounts.share(LIB.id, reader.id, "read", null);
     const member = s.client(s.sessionFor(reader.id));

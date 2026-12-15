@@ -152,7 +152,7 @@ describe("SVG fences (TEMPRA-206)", () => {
       },
     };
     const render = serviceRenderer(service);
-    await render({ source: UNSAFE, lang: "svg", theme: "light" }, { account: "a" });
+    await render({ source: UNSAFE, lang: "svg", theme: "light" });
     expect(seen).toEqual([
       {
         source:
@@ -163,7 +163,7 @@ describe("SVG fences (TEMPRA-206)", () => {
         png: false,
       },
     ]);
-    const bad = await render({ source: "<svg>", lang: "svg", theme: "light" }, { account: "a" });
+    const bad = await render({ source: "<svg>", lang: "svg", theme: "light" });
     expect(bad.error).toMatchObject({
       message: "The SVG does not parse: <svg> is not closed.",
       line: 1,

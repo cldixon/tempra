@@ -13,7 +13,7 @@ import {
 } from "../config";
 import renderConfig from "../render/cloudflare.config";
 
-/** The metering and rate-limit bindings one deployment gets from cloudflare.config.ts. */
+/** The rate-limit bindings one deployment gets from cloudflare.config.ts. */
 async function counters(mode: string) {
   const worker = (await (
     await config({ isPreview: false, mode } as never)
@@ -21,18 +21,16 @@ async function counters(mode: string) {
     env: Record<string, { name?: string; namespace?: string }>;
   };
   return {
-    usage: worker.env.USAGE?.name,
     write: worker.env.WRITE_LIMITER?.namespace,
     request: worker.env.REQUEST_LIMITER?.namespace,
     session: worker.env.SESSION_LIMITER?.namespace,
   };
 }
 
-// TEMPRA-76: staging metered into production's dataset and shared its limiter namespaces.
-describe("each deployment meters and rate-limits on its own", () => {
+// TEMPRA-76: staging shared production's limiter namespaces.
+describe("each deployment rate-limits on its own", () => {
   test("production is unchanged", async () => {
     expect(await counters("production")).toEqual({
-      usage: "tempra_usage",
       write: "1001",
       request: "1002",
       session: "1003",
@@ -44,14 +42,13 @@ describe("each deployment meters and rate-limits on its own", () => {
       await counters("production"),
       await counters("staging"),
       // The preview mode reads its ids from the environment; the deployment itself is the same.
-      (({ usage, limiters }) => ({
-        usage,
+      (({ limiters }) => ({
         write: limiters?.write,
         request: limiters?.request,
         session: limiters?.session,
       }))(previewDeployment("7")),
     ];
-    for (const key of ["usage", "write", "request", "session"] as const) {
+    for (const key of ["write", "request", "session"] as const) {
       const values = all.map((c) => c[key]);
       expect(new Set(values).size).toBe(values.length);
     }
@@ -59,7 +56,6 @@ describe("each deployment meters and rate-limits on its own", () => {
     const namespaces = all.flatMap((c) => [c.write, c.request, c.session]);
     expect(namespaces.every(Boolean)).toBe(true);
     expect(new Set(namespaces).size).toBe(namespaces.length);
-    expect(all[1]?.usage).toBe("tempra_usage_staging");
   });
 });
 
@@ -319,7 +315,7 @@ describe("an instance from tempra.config.json", () => {
         .filter((t) => t.type === "scheduled")
         .map((t) => (t as { schedule?: string }).schedule),
     ).toEqual(["30 4 * * *"]);
-    expect(w.env.USAGE).toMatchObject({ name: "acme_docs_usage" });
+    expect(w.env.USAGE).toBeUndefined();
     // No `render: true`: no render Worker (TEMPRA-245).
     expect(w.env.RENDER).toBeUndefined();
     expect(w.env.LIBRARY).toMatchObject({ worker: "acme-docs" });

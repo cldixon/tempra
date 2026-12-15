@@ -9,7 +9,6 @@
 import { sanitizeSvg } from "@tempra/editor/doc";
 import type { RenderLang, RenderRequest, RenderResult } from "../render/src/render";
 import { MAX_CHART_SOURCE } from "../render/src/version";
-import type { UsageEvent } from "./usage";
 
 export type { RenderError, RenderLang, RenderRequest, RenderResult } from "../render/src/render";
 
@@ -84,24 +83,20 @@ export interface RenderService {
 /** A poster frame, or why there is none. */
 export type PosterResult = { png: Uint8Array; width: number; height: number } | { error: string };
 
-export type PosterFrame = (
-  req: { url: string; time: number },
-  ctx: RenderContext,
-) => Promise<PosterResult>;
+export type PosterFrame = (req: { url: string; time: number }) => Promise<PosterResult>;
 
 /** How long a caller waits for a poster frame (loading the video and seeking in a browser). */
 export const POSTER_TIMEOUT_MS = 45_000;
 
 /**
- * The poster client over the RENDER binding (TEMPRA-208), metered as `render`; without the
- * binding (local dev) it says so, and it never throws.
+ * The poster client over the RENDER binding (TEMPRA-208); without the binding (local dev) it
+ * says so, and it never throws.
  */
 export function servicePoster(
   service: RenderService | undefined,
-  meter?: (e: UsageEvent) => void,
   timeoutMs = POSTER_TIMEOUT_MS,
 ): PosterFrame {
-  return async (req, ctx) => {
+  return async (req) => {
     if (!service?.poster) return { error: RENDER_UNAVAILABLE };
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -114,14 +109,6 @@ export function servicePoster(
           );
         }),
       ]);
-      if ("png" in r) {
-        meter?.({
-          kind: "render",
-          account: ctx.account,
-          library: ctx.library,
-          bytes: r.png.byteLength,
-        });
-      }
       return r;
     } catch (e) {
       console.error(JSON.stringify({ poster_failed: String(e) }));
@@ -132,26 +119,18 @@ export function servicePoster(
   };
 }
 
-/** Who a render counts against, for metering. */
-export interface RenderContext {
-  account: string;
-  library?: string;
-}
-
-export type RenderDiagram = (req: RenderRequest, ctx: RenderContext) => Promise<RenderResult>;
+export type RenderDiagram = (req: RenderRequest) => Promise<RenderResult>;
 
 const failed = (message: string): RenderResult => ({ error: { message, line: 0, column: 0 } });
 
 /**
  * The client over a RENDER binding, or one that answers "render unavailable" when there is none.
- * Each call is metered as `render` (bytes: the SVG's length plus the PNG's).
  */
 export function serviceRenderer(
   service: RenderService | undefined,
-  meter?: (e: UsageEvent) => void,
   timeoutMs = RENDER_TIMEOUT_MS,
 ): RenderDiagram {
-  return async (req, ctx) => {
+  return async (req) => {
     if (!service) return failed(RENDER_UNAVAILABLE);
     // A chart arrives with its data inline (chart-data.ts), so it may be larger.
     if (req.source.length > (req.lang === "vega-lite" ? MAX_CHART_SOURCE : MAX_RENDER_SOURCE)) {
@@ -177,12 +156,6 @@ export function serviceRenderer(
           );
         }),
       ]);
-      meter?.({
-        kind: "render",
-        account: ctx.account,
-        library: ctx.library,
-        bytes: (result.svg?.length ?? 0) + (result.png?.byteLength ?? 0),
-      });
       return result;
     } catch (e) {
       console.error(JSON.stringify({ render_failed: String(e) }));

@@ -36,7 +36,6 @@ import {
   sweep,
 } from "./sweep";
 import { rpcLine } from "./timing";
-import { usagePoint } from "./usage";
 import { createWorker } from "./worker";
 
 export { AccountFeeds } from "./account-feeds";
@@ -155,17 +154,6 @@ function rateLimiter(env: Env): Deps["rateLimit"] {
   };
 }
 
-/** Metering to Analytics Engine; a no-op without USAGE (TEMPRA-245), and it never throws. */
-function meterTo(env: Env): (e: Parameters<typeof usagePoint>[0]) => void {
-  const usage = optional(env).USAGE;
-  return (e) => {
-    if (!usage) return;
-    try {
-      usage.writeDataPoint(usagePoint(e));
-    } catch {}
-  };
-}
-
 /**
  * What authorization read from D1 in this isolate, up to 30 s old (authcache.ts, TEMPRA-84):
  * tokens, sessions and app connections, dropped by the changes this isolate makes.
@@ -233,7 +221,6 @@ const depsFor = (env: Env): Deps => {
       return result;
     }, caller);
   };
-  const meter: Deps["meter"] = meterTo(env);
   return {
     authenticate,
     accounts: invalidatingAccounts(d1Accounts(db), authCache),
@@ -245,13 +232,12 @@ const depsFor = (env: Env): Deps => {
     notifications: d1Notifications(db),
     managed: managedDeps(env),
     rateLimit: rateLimiter(env),
-    meter,
     // Not bound in local dev, nor without `render: true` (cloudflare.config.ts): then there is
     // no renderer, and MCP offers no `render`.
     renderDiagram: optional(env).RENDER
-      ? serviceRenderer(optional(env).RENDER as RenderService, meter)
+      ? serviceRenderer(optional(env).RENDER as RenderService)
       : undefined,
-    posterFrame: servicePoster(optional(env).RENDER as RenderService | undefined, meter),
+    posterFrame: servicePoster(optional(env).RENDER as RenderService | undefined),
     // Each blob put is recorded in D1 first, so the sweep never lists the bucket (TEMPRA-81).
     blobs: recordingBlobStore(r2BlobStore(env.BLOBS), d1BlobRefs(db)),
     // Scaled copies under variants/ in the same bucket (TEMPRA-153); reads only, so no recording.
@@ -423,7 +409,6 @@ export default {
         mailer: mailSender(env),
         sent: d1SentLog(env.DB),
         recordFailure: (day: string) => d1Notifications(env.DB).recordFailure(day),
-        meter: meterTo(env),
         now: () => new Date(),
       };
       for (const msg of batch.messages) {

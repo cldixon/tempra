@@ -94,22 +94,16 @@ export interface McpContext {
   blobs: BlobStore;
   /** Attachment images scaled for the model (images.ts); without it, small originals only. */
   images?: Images;
-  /**
-   * Meters what a call costs beyond a request: an image sent (`read_image`), a file fetched from
-   * a URL (`fetch`, TEMPRA-157).
-   */
-  meter?(e: { kind: "read_image" | "read_pdf" | "fetch"; library: string; bytes: number }): void;
   /** Outbound fetch for `attach` with `source_url` (fetch-source.ts); tests pass a double. */
   fetch?: FetchFn;
   /**
-   * Draws a Mermaid source on the render Worker (render.ts, TEMPRA-165), counted against the
-   * caller's account. Without it (no RENDER binding) there is no `render` tool, the instructions
+   * Draws a Mermaid source on the render Worker (render.ts, TEMPRA-165). Without it (no RENDER binding) there is no `render` tool, the instructions
    * and descriptions leave out the advice to preview with it, and `read`'s diagrams say the service
    * is unavailable.
    */
-  render?(req: RenderRequest, library?: string): Promise<RenderResult>;
+  render?(req: RenderRequest): Promise<RenderResult>;
   /** A video's frame for `transform`'s poster (TEMPRA-208); without it, posters are unavailable. */
-  poster?(req: { url: string; time: number }, library?: string): Promise<PosterResult>;
+  poster?(req: { url: string; time: number }): Promise<PosterResult>;
   /** One render against the account's per-minute cap (RENDERS_PER_MINUTE); false when over it. */
   allowRender?(): Promise<boolean>;
   /**
@@ -512,7 +506,6 @@ export function buildServer(ctx: McpContext): McpServer {
       }
       const obj = await ctx.blobs.get(blob.hash);
       if (!obj) return [];
-      ctx.meter?.({ kind: "read_pdf", library: token.library.id, bytes: blob.size });
       return [
         {
           type: "resource",
@@ -544,7 +537,6 @@ export function buildServer(ctx: McpContext): McpServer {
         ),
       ];
     }
-    ctx.meter?.({ kind: "read_image", library: token.library.id, bytes: img.bytes.byteLength });
     return [{ type: "image", data: toBase64(img.bytes), mimeType: img.media }];
   };
 
@@ -592,17 +584,14 @@ export function buildServer(ctx: McpContext): McpServer {
       if (!chart.ok) return { kind: "refused", error: chart.error };
       source = chart.source;
     }
-    const r = await ctx.render(
-      {
-        source,
-        ...(lang !== "mermaid" ? { lang } : {}),
-        theme,
-        width: RENDER_WIDTH,
-        png: true,
-        ...(lang === "svg" ? { measure: true } : {}),
-      },
-      library,
-    );
+    const r = await ctx.render({
+      source,
+      ...(lang !== "mermaid" ? { lang } : {}),
+      theme,
+      width: RENDER_WIDTH,
+      png: true,
+      ...(lang === "svg" ? { measure: true } : {}),
+    });
     const overflow = r.overflow ? { overflow: r.overflow } : {};
     if (r.png) {
       const img = await images.fitForModel(r.png, "image/png");
@@ -881,11 +870,6 @@ export function buildServer(ctx: McpContext): McpServer {
           left.set(f.n, overBytes(f.n));
         } else {
           bytes += drawn.bytes.byteLength;
-          ctx.meter?.({
-            kind: "read_image",
-            library: token.library.id,
-            bytes: drawn.bytes.byteLength,
-          });
           out.push(line(name));
           out.push({ type: "image", data: toBase64(drawn.bytes), mimeType: drawn.media });
         }
@@ -908,7 +892,6 @@ export function buildServer(ctx: McpContext): McpServer {
         continue;
       }
       bytes += img.bytes.byteLength;
-      ctx.meter?.({ kind: "read_image", library: token.library.id, bytes: img.bytes.byteLength });
       out.push(line(`Figure ${f.n}: ${f.title || f.alt || `/${f.path}`}`));
       out.push({ type: "image", data: toBase64(img.bytes), mimeType: img.media });
     }
@@ -1311,7 +1294,6 @@ export function buildServer(ctx: McpContext): McpServer {
         source_url,
         clean,
       );
-      ctx.meter?.({ kind: "fetch", library: token.library.id, bytes: got.bytes.byteLength });
       const res = await lib.apply(request(note), [
         { op: "attach", path, blob: got.blob, if_match, source: got.source, ...facts },
       ]);
@@ -1534,9 +1516,7 @@ export function buildServer(ctx: McpContext): McpServer {
           hash: view.hash,
           media: view.media,
         });
-        const r = ctx.poster
-          ? await ctx.poster({ url, time }, picked.token.library.id)
-          : { error: RENDER_UNAVAILABLE };
+        const r = ctx.poster ? await ctx.poster({ url, time }) : { error: RENDER_UNAVAILABLE };
         if ("error" in r && r.error === RENDER_UNAVAILABLE) {
           // No render Worker on this instance, or it cannot be reached (TEMPRA-245).
           throw new StoreError(
@@ -1794,11 +1774,6 @@ export function buildServer(ctx: McpContext): McpServer {
                 : `${head}\nDrawn, but the PNG could not be made (${drawn.why}); the SVG follows as text (${sizeText(size)}).${said}\n${drawn.svg}`,
             );
           }
-          ctx.meter?.({
-            kind: "read_image",
-            library: library ?? "",
-            bytes: drawn.bytes.byteLength,
-          });
           return {
             content: [
               line(
@@ -2321,11 +2296,6 @@ export function buildServer(ctx: McpContext): McpServer {
         if (view.media && RASTER_MEDIA.has(view.media)) {
           const img = await images.forModel(view);
           if (!("bytes" in img)) return link;
-          ctx.meter?.({
-            kind: "read_image",
-            library: picked.token.library.id,
-            bytes: img.bytes.byteLength,
-          });
           return { contents: [{ uri: uri.href, mimeType: img.media, blob: toBase64(img.bytes) }] };
         }
         if (view.size > RESOURCE_BYTES) return link;

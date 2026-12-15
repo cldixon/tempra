@@ -12,7 +12,6 @@ import {
 import { lintRenders, mergeImportLint, mergeOpLint, type RenderLintDeps } from "./render-lint";
 import type { CommentAction, CommentResult, Mention } from "./store/comments";
 import type { ImportResult, OpResult, RenderJob, RequestContext, WriteNotice } from "./store/store";
-import { tokenAdmission } from "./usage";
 
 /**
  * Notifications (TEMPRA-58 design, TEMPRA-72, TEMPRA-73; TEMPRA-173, TEMPRA-189): items addressed
@@ -635,9 +634,7 @@ export function notifying(
       const { notify, render, ...res } = await call(ctx, ...rest);
       // The diagrams it added or changed go to the render service (TEMPRA-167); what answers
       // within the budget is in this result, the rest lands in the library later.
-      const rendered = render
-        ? lintRenders(d, lib, render, renderContext(token), waitUntil)
-        : Promise.resolve(null);
+      const rendered = render ? lintRenders(d, lib, render, waitUntil) : Promise.resolve(null);
       if (notify) {
         try {
           await afterWrite(d, token, notify);
@@ -653,12 +650,6 @@ export function notifying(
   }
   return out;
 }
-
-/** Whom a write's renders are metered against: the account it counts against, its library. */
-const renderContext = (token: TokenInfo) => {
-  const { account, library } = tokenAdmission(token);
-  return { account, library };
-};
 
 /**
  * After a content write commits: open items on a moved page follow it. Content writes tell no

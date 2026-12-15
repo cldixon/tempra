@@ -413,7 +413,7 @@ describe("the instance's settings (TEMPRA-323)", () => {
       "/api/v1/instance/parts": {
         parts: [
           { id: "email", on: false, label: "Email", detail: "Invitations are links you copy." },
-          { id: "usage", on: true, label: "Analytics Engine", detail: "" },
+          { id: "limits", on: true, label: "Per-minute limits", detail: "" },
         ],
       },
     });
@@ -441,7 +441,7 @@ describe("the instance's settings (TEMPRA-323)", () => {
     );
     expect([...host.querySelectorAll("ul.parts li")].map(text)).toEqual([
       "Email: off Invitations are links you copy.",
-      "Analytics Engine: on",
+      "Per-minute limits: on",
     ]);
     expect(host.querySelector<HTMLInputElement>('input[name="daily_usd"]')?.value).toBe("5");
     // No mail: invitations are links the owner sends; no link shows until one is made.
@@ -488,7 +488,7 @@ describe("the instance's settings (TEMPRA-323)", () => {
     expect(mailOn(null)).toBe(false);
   });
 
-  test("no parts route (404): left out; Activity is there without Analytics Engine", async () => {
+  test("no parts route (404): left out; Activity is still there", async () => {
     cache.drop("instance");
     restore = serve({
       ...INSTANCE,

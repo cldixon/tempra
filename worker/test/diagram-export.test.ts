@@ -104,9 +104,7 @@ describe("exports carry drawn diagrams (TEMPRA-168)", () => {
       { path: "a.md", text: doc(FLOW) },
       { path: "a.diagrams/1.svg", blob: { hash: "x" } },
     ];
-    expect(
-      await drawnDiagrams(files, { render: fakeRenderer(() => ({ svg })), ctx: { account: "a" } }),
-    ).toEqual([]);
+    expect(await drawnDiagrams(files, { render: fakeRenderer(() => ({ svg })) })).toEqual([]);
   });
 
   test("bounded: at most `max` diagrams, a few at a time, and none past the time budget", async () => {
@@ -122,7 +120,6 @@ describe("exports carry drawn diagrams (TEMPRA-168)", () => {
     });
     const got = await drawnDiagrams(files, {
       render: slow,
-      ctx: { account: "a" },
       max: 10,
       concurrency: 3,
     });
@@ -132,9 +129,7 @@ describe("exports carry drawn diagrams (TEMPRA-168)", () => {
     expect(most).toBe(3);
 
     const never = fakeRenderer(() => new Promise(() => {}));
-    expect(
-      await drawnDiagrams(files, { render: never, ctx: { account: "a" }, budgetMs: 20 }),
-    ).toEqual([]);
+    expect(await drawnDiagrams(files, { render: never, budgetMs: 20 })).toEqual([]);
   });
 
   test("the nightly export stays without drawings", async () => {

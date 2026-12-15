@@ -718,9 +718,6 @@ describe("MCP server", () => {
       expect(c[0]?.type).toBe("text");
       expect((c[0] as Text).text).toContain("media: image/png");
       expect(c[1]).toEqual({ type: "image", data: b64(PNG), mimeType: "image/png" });
-      expect(s.usage.filter((e) => e.kind === "read_image").map((e) => e.bytes)).toEqual([
-        PNG.byteLength,
-      ]);
       // image: false gives the facts alone.
       const facts = await content(client, { path: "img/dot.png", image: false });
       expect(facts.map((x) => x.type)).toEqual(["text"]);
@@ -804,9 +801,6 @@ describe("MCP server", () => {
           blob: b64(pdf),
         },
       });
-      expect(s.usage.filter((e) => e.kind === "read_pdf").map((e) => e.bytes)).toEqual([
-        pdf.byteLength,
-      ]);
       // Over the cap: the facts and the link, saying why.
       const big = new Uint8Array(PDF_RESOURCE_BYTES + 1).fill(0x20);
       big.set(new TextEncoder().encode("%PDF-1.4\n"));
@@ -918,8 +912,6 @@ describe("MCP server", () => {
             'Figure 4 · diagram (mermaid, flowchart) · caption "Flow"',
           ].join("\n"),
         );
-        // No bytes were read for the list, and none metered.
-        expect(s.usage.filter((e) => e.kind === "read_image")).toEqual([]);
         // A page without figures has no block.
         await call("write", { path: "t/plain.md", content: doc("Plain", "Just text.\n") });
         expect((await call("read", { path: "t/plain.md" })).text).not.toContain("Figures:");
@@ -939,9 +931,6 @@ describe("MCP server", () => {
             "Figure 3: missing: no attachment at /img/gone.png",
           ].join("\n"),
         );
-        expect(s.usage.filter((e) => e.kind === "read_image").map((e) => e.bytes)).toEqual([
-          PNG.byteLength,
-        ]);
       });
 
       test("an image with its footnote right after it is a figure (TEMPRA-218)", async () => {
@@ -1012,9 +1001,10 @@ describe("MCP server", () => {
         const c = await content(client, { path: "t/many.md", images: true });
         const images = c.filter((x) => x.type === "image");
         expect(images.length).toBe(5);
-        const total = s.usage
-          .filter((e) => e.kind === "read_image")
-          .reduce((n, e) => n + (e.bytes ?? 0), 0);
+        const total = images.reduce(
+          (n, x) => n + Buffer.from((x as { data: string }).data, "base64").byteLength,
+          0,
+        );
         expect(total).toBeLessThanOrEqual(2 * 1024 * 1024);
         expect((c.at(-1) as Text).text).toBe(
           [
@@ -1090,9 +1080,6 @@ describe("MCP server", () => {
           });
           expect(r.calls).toEqual([{ source: FLOW, theme: "light", width: 680, png: true }]);
           expect(ledger(s)).toBe(before);
-          expect(s.usage.filter((e) => e.kind === "read_image").map((e) => e.bytes)).toEqual([
-            drawnPng.byteLength,
-          ]);
           // A whole fence is drawn as its body; the dark theme is passed on.
           await render(client, { source: `\`\`\`mermaid\n${FLOW}\n\`\`\``, theme: "dark" });
           expect(r.calls[1]).toMatchObject({ source: FLOW, theme: "dark" });
@@ -1296,6 +1283,12 @@ describe("MCP server", () => {
 
     test("creates a library the person owns, then writes in it as their agent", async () => {
       const s = setup();
+      const writes: string[] = [];
+      s.deps.rateLimit = async (kind, key) => {
+        // Client registration uses the write limiter too, by IP; only accounts are kept here.
+        if (kind === "write" && !key.startsWith("register:")) writes.push(`${kind}:${key}`);
+        return true;
+      };
       const { call } = await connectApp(s.app, creator);
       const made = await call("create_library", {
         slug: "recipes",
@@ -1334,10 +1327,7 @@ describe("MCP server", () => {
         "Claude for owner",
       ]);
       // Counted as a write against the person's account, like any write.
-      expect(s.usage.filter((e) => e.kind === "write").map((e) => e.account)).toEqual([
-        "owner",
-        "owner",
-      ]);
+      expect(writes).toEqual(["write:owner", "write:owner"]);
       // The app lists it, with what the agent said it is for.
       const list = (await (await s.app.request("/api/v1/libraries")).json()) as {
         libraries: { slug: string; role: string }[];

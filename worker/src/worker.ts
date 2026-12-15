@@ -6,11 +6,11 @@ import { imagesService } from "./images";
 import { handleMcp, type McpContext } from "./mcp/server";
 import { notifying, postComment } from "./notify";
 import { type GrantProps, SCOPES } from "./oauth/routes";
-import { mcpOp, withCostHeader, withCosts } from "./op-costs";
+import { withCostHeader, withCosts } from "./op-costs";
+import { type Admission, admit, mcpWrites, tokenAdmission } from "./rate-limit";
 import { RENDER_UNAVAILABLE } from "./render";
 import { StoreError } from "./store/errors";
 import { createLibraryForGrant, grantAgent, grantLibraries } from "./tenancy";
-import { type Admission, admit, mcpWrites, tokenAdmission } from "./usage";
 
 const HOUR = 3600;
 
@@ -147,14 +147,12 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
             return new Response(null, { status: 401 });
           }
           let write = false;
-          let op = "mcp:";
           if (request.method === "POST") {
             const body = await request
               .clone()
               .json()
               .catch(() => null);
             write = mcpWrites(body);
-            op = mcpOp(body);
             // What the client says about itself, once per session (TEMPRA-75): a claim, kept
             // to tell agents apart and never used to authorize.
             const info = initializeInfo(body);
@@ -174,7 +172,7 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
             throw e;
           }
           const renderDiagram = d.renderDiagram;
-          // What the tool call cost its library's object, metered under its name (TEMPRA-228).
+          // What the tool call cost its library's object, returned when asked for (TEMPRA-228).
           const { value: res, cost } = await withCosts(() =>
             handleMcp(request, {
               ...caller,
@@ -186,17 +184,14 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
                 new Map((await d.accounts.agents(ids)).map((a) => [a.id, agentName(a)])),
               blobs: d.blobs,
               images: d.images ?? imagesService({ blobs: d.blobs }),
-              meter: (e) => d.meter?.({ ...e, account: who.account }),
               fetch: d.fetch,
               // The render tool and read's diagrams (TEMPRA-166), counted per account. Without
               // the render Worker there is no renderer, and the server offers no `render`.
               ...(renderDiagram && {
-                render: (req, library) => renderDiagram(req, { account: who.account, library }),
+                render: (req) => renderDiagram(req),
               }),
-              poster: (req, library) =>
-                d.posterFrame
-                  ? d.posterFrame(req, { account: who.account, library })
-                  : Promise.resolve({ error: RENDER_UNAVAILABLE }),
+              poster: (req) =>
+                d.posterFrame ? d.posterFrame(req) : Promise.resolve({ error: RENDER_UNAVAILABLE }),
               allowRender: async () =>
                 (await d.rateLimit?.("render", `render:${who.account}`)) ?? true,
               // People are sent to the app's own host, even from a connection made on the
@@ -205,9 +200,6 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
               selfHosts: ownHostnames(new URL(origin).hostname, hostsFrom(env)),
             }),
           );
-          if (cost.calls > 0) {
-            d.meter?.({ kind: "cost", account: who.account, library: who.library, op, cost });
-          }
           return withCostHeader(request, res, cost);
         },
       },

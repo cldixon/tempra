@@ -22,13 +22,12 @@ describe("session on the REST API", () => {
     expect(await res.json()).toHaveProperty("seq");
   });
 
-  test("a person in the app is metered but not held to the agents' budgets, even when spent", async () => {
+  test("a person in the app is not held to the agents' budgets, even when spent", async () => {
     const s = setup();
     // Every token and account limit spent; the session's own still has room.
     s.deps.rateLimit = async (kind) => kind === "session";
     expect((await s.app.request(`${API}/tree`)).status).toBe(200);
     expect((await s.app.request(`${API}/files/a.md`, put({ Origin: ORIGIN }))).status).toBe(200);
-    expect(s.usage.filter((u) => u.kind === "write")).toHaveLength(1);
   });
 
   // TEMPRA-80: a runaway tab or a script with the cookie is limited like a token is.

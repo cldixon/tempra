@@ -26,7 +26,6 @@ const job = (over: Partial<MailJob> = {}): MailJob => ({
   queued: new Date().toISOString(),
   key: "invitation:inv_1",
   kind: "invitation",
-  account: "friend",
   to: "friend@example.com",
   subject: "Invited",
   text: "Accept or decline.",
@@ -38,7 +37,6 @@ function consumer(fail: (n: number) => unknown = () => null) {
   const { d1, db } = bunD1();
   const sent: Sent[] = [];
   const failures: string[] = [];
-  const metered: string[] = [];
   let calls = 0;
   let clock = Date.parse("2026-10-31T12:00:00Z");
   const d: MailConsumerDeps = {
@@ -54,7 +52,6 @@ function consumer(fail: (n: number) => unknown = () => null) {
     recordFailure: async (day) => {
       failures.push(day);
     },
-    meter: (e) => metered.push(e.account),
     now: () => new Date(clock),
   };
   return {
@@ -62,7 +59,6 @@ function consumer(fail: (n: number) => unknown = () => null) {
     db,
     sent,
     failures,
-    metered,
     calls: () => calls,
     tick: (ms: number) => {
       clock += ms;
@@ -73,13 +69,12 @@ function consumer(fail: (n: number) => unknown = () => null) {
 const coded = (code: string) => Object.assign(new Error(code), { code });
 
 describe("the mail consumer", () => {
-  test("sends once, meters it, and acks a redelivery without sending again", async () => {
+  test("sends once, and acks a redelivery without sending again", async () => {
     const c = consumer();
     expect(await handleMailMessage(c.d, job(), 1)).toEqual({ ack: "sent" });
     expect(c.sent).toEqual([
       { to: "friend@example.com", subject: "Invited", text: "Accept or decline." },
     ]);
-    expect(c.metered).toEqual(["friend"]);
     // The same message delivered again (at least once), or queued again by its producer.
     expect(await handleMailMessage(c.d, job(), 1)).toEqual({ ack: "duplicate" });
     expect(await handleMailMessage(c.d, job({ queued: "later" }), 2)).toEqual({
@@ -241,7 +236,6 @@ describe("producers queue their mail with a dedupe key", () => {
     const queued = s.mailQueue.at(-1);
     expect(queued).toMatchObject({ v: 1, kind: "invitation", to: "friend@example.com" });
     expect(queued?.key).toMatch(/^invitation:inv_/);
-    expect(s.usage.filter((u) => u.kind === "email")).toHaveLength(1);
     const mails = s.outbox.length;
     // The Queue delivers the same message again.
     const again = await handleMailMessage(
