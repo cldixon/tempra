@@ -6,7 +6,7 @@
  *
  * The value is the environment variable named by --name; when it is empty the script says so and
  * exits 0, so a deploy job without the GitHub secret skips it quietly. --mode is production or
- * staging (the Worker from cloudflare.config.ts); previews set theirs in scripts/preview.ts.
+ * staging (the Worker from cloudflare.config.ts).
  * Needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.
  */
 import { parseArgs } from "node:util";

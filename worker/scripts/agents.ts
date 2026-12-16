@@ -16,8 +16,8 @@
  * limit (60 a minute): a load run past it reports the calls refused, or with --patient waits
  * them out and retries, as a well-behaved agent would.
  *
- * `bun run preview agents --pr N` runs it against PR N's preview. Scenarios are in
- * scripts/agents/scenarios.ts; each works under `_agents/<run>/` and deletes its files after.
+ * Scenarios are in scripts/agents/scenarios.ts; each works under `_agents/<run>/` and deletes
+ * its files after.
  */
 import { parseArgs } from "node:util";
 import {
