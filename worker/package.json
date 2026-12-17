@@ -12,7 +12,6 @@
     "gate": "bun scripts/gate.ts",
     "logs": "bun scripts/logs.ts",
     "admin": "bun scripts/admin.ts",
-    "preview": "bun scripts/preview.ts",
     "agents": "bun scripts/agents.ts",
     "mcp": "bun scripts/mcp.ts"
   },
