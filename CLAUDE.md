@@ -20,7 +20,7 @@ Read the pages a change touches before starting. When implementation shows a pag
 - **bun for everything JS/TS**: `bun install`, `bun add`, `bun run …`, `bun test`, `bunx`. No npm, npx, yarn or pnpm, and no other lockfiles.
 - **TypeScript only** on the server. No Rust or WASM.
 - **Biome** for lint and format (`biome.json`); no ESLint or Prettier. In `.svelte` files Biome sees only the `<script>` blocks; `svelte-check` (`bun run typecheck` in `app/`) checks the rest.
-- **cf** (Cloudflare's CLI, beta, pinned) is a dev dependency of `worker/`: `bunx cf …` from `worker/`. The Worker's config is `worker/cloudflare.config.ts`; there is no `wrangler.jsonc`. Find a command with `bunx cf cli search "<task>"`, then `--help` on the match. cf takes resource IDs, not names. Scripts call cf through `worker/scripts/cf.ts`, which retries and works around cf not exiting, so calls made through it must be safe to repeat. Set `CF_SEND_TELEMETRY=false` in scripts and CI.
+- **cf** (Cloudflare's CLI, beta, pinned) is a dev dependency of `worker/`: `bunx cf …` from `worker/`. The Worker's config is `worker/cloudflare.config.ts`, for local dev, types and dry runs only (no modes, no deployments); there is no `wrangler.jsonc`. Find a command with `bunx cf cli search "<task>"`, then `--help` on the match. cf takes resource IDs, not names. Scripts call cf through `worker/scripts/cf.ts`, which retries and works around cf not exiting, so calls made through it must be safe to repeat. Set `CF_SEND_TELEMETRY=false` in scripts and CI.
 - **wrangler** is only the bundler cf delegates to (`worker/wrangler.config.ts`), pinned exactly. Use it directly only for live logs (`bunx wrangler tail`).
 - **`site/`** is the exception: its own project and `bun.lock`, configured with `site/wrangler.jsonc`, deployed by Cloudflare Workers Builds.
 
@@ -33,10 +33,11 @@ Read the pages a change touches before starting. When implementation shows a pag
 | `bun run format` | Apply Biome fixes |
 | `bun run gate` | Boots `cf dev` on fresh state and drives the API, MCP and the app in Chromium. Run when a change touches routes, OAuth, MCP or the UI. `GATE_TRACE=1` prints each step; `GATE_SCREENSHOTS=<dir>` saves screenshots |
 | `bun run seed` | A local user (`dev@localhost`), library (`dev/dev`) and write token; prints the token |
-| `bun run deploy` | D1 migrations, missing Queues, then `cf deploy`. `--dry-run` builds and validates only; `--mode staging` for staging |
+| `cd worker && bunx cf deploy --dry-run` | Build and validate the Worker without an account, as CI's standalone job does. Nothing deploys from this repo: an instance deploys from its owner's repo (`instance/`) |
 | `bun run mcp` | One MCP tool call from a terminal against any deployment (`--url` with `TEMPRA_TOKEN`) |
 | `bun run agents` | Scripted agents (no model) working on one library over MCP at once |
-| `bun run admin`, `logs` | Operating the hosted deployment; see `develop/environments.md` and `service/operations.md` |
+| `bun run admin` | The account database from a terminal, local by default (TEMPRA-331 trims it to what the Instance page can't do). `--remote` names no database any more: this repo's config is local only |
+| `bun run logs --worker <name>` | Recent events for a deployed Worker from Workers Observability |
 | `cd design && bun run build` | Regenerate `design/dist/` after editing `design/src/*.css` |
 | `cd app && bun run build` | Rebuild the SPA and the Worker's static assets; `bun run dev` there rebuilds on change |
 | `cd site && bun run dev` | The landing page locally; `bun run check`, `bun test`, `bun run build` there too |
@@ -49,7 +50,7 @@ Read the pages a change touches before starting. When implementation shows a pag
 worker/          The Worker and the Library Durable Object (TypeScript, Hono): REST, MCP, OAuth, the app's shell
 worker/src/      index.ts wires the bindings; app.ts the REST routes; mcp/ the MCP server; store/ the library's
                  SQLite store; format/ the page format and lint; managed/ @tempra; oauth/ and ui/ the server pages
-worker/scripts/  deploy, gate, seed, admin, mcp, agents; cf.ts runs cf
+worker/scripts/  gate, seed, admin, mcp, agents; cf.ts runs cf
 worker/migrations/  D1 migrations (the account layer)
 worker/test/     bun tests; harness.ts runs the real app in process
 worker/render/   @tempra/render: the diagram render Worker (its own cloudflare.config.ts)
@@ -83,7 +84,7 @@ fixtures/        Google's four sample OKF bundles, vendored unchanged; do not ed
 ## Cloudflare
 - `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in the cloud environment; cf and wrangler read them.
 - **Do not create or delete remote resources without asking.** The account also holds other projects' resources; `service/operations.md` lists what is not ours to touch.
-- The hosted deployment (`tempra` on `tempra.dev` and staging) is described in `service/operations.md` and `develop/environments.md`. It runs until the libraries on it move to an instance.
+- The hosted deployment (`tempra` on `tempra.dev`, staging and previews) was retired on 2026-12-14; `service/operations.md` says what is left of it and what is not ours to touch.
 - Local dev uses `DEV_SIGNIN=1` from `worker/.dev.vars`: sign-in links show on the page for localhost, and mail goes to `/_dev/mail`.
 
 ## CI
