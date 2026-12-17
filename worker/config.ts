@@ -9,10 +9,8 @@ import { bindings, defineConfig, triggers, exports as workerExports } from "cf/c
  *   `defineTempraInstance({ dir })` from its own `cloudflare.config.ts`: the settings come from that
  *   file, then `TEMPRA_*` environment variables (for CI). It has no modes: `cf deploy` deploys the
  *   instance, and `--mode local` is local dev (no domain, no service bindings).
- * - This repository's `cloudflare.config.ts` calls `defineTempra` with a function of `--mode` that
- *   picks one of the operator's three deployments (production, staging, a PR's preview), each a
- *   full set of settings with its resources' names and ids spelled out, so their config stays
- *   exactly what it was before instances. No mode there is local dev, as before.
+ * - This repository's `cloudflare.config.ts` calls `defineTempra` with one set of settings for
+ *   local dev, type generation and dry runs. Nothing deploys from this repository.
  *
  * Free of Worker code imports: cf evaluates it, and scripts and tests import it under bun.
  */
@@ -54,7 +52,7 @@ export interface TempraFile {
   /**
    * Mail (TEMPRA-245): the address the instance sends from, on a domain onboarded for Cloudflare
    * Email Sending (`tempra mail setup` does it). With it the Worker binds EMAIL, MAIL_QUEUE and the
-   * 5-minute cron; without it no mail is sent. `mailFrom`, the operator's own setting, wins.
+   * 5-minute cron; without it no mail is sent. `mailFrom` (this repository's local config) wins.
    */
   mail?: MailSettings;
   /**
@@ -65,7 +63,7 @@ export interface TempraFile {
   render?: boolean;
 }
 
-/** Everything `defineTempra` takes: the file's settings, plus what the operator's deployments set. */
+/** Everything `defineTempra` takes: the file's settings, plus what this repository's local config sets. */
 export interface TempraSettings extends TempraFile {
   /** Local dev (`cf dev`, types, dry runs): no domain, no RENDER, origin localhost. */
   local?: boolean;
@@ -82,7 +80,6 @@ export interface TempraSettings extends TempraFile {
    * name, or creates it, when it deploys (see `resolveDeployment`).
    */
   d1?: { name?: string; id?: string };
-  readReplication?: "auto" | "disabled";
   /** The blobs bucket; `<worker>-blobs` unless set. cf finds or creates it by name. */
   r2?: string;
   /**
@@ -98,8 +95,6 @@ export interface TempraSettings extends TempraFile {
    * 5-minute cron (TEMPRA-245); invitations and notifications stay in the app.
    */
   mailFrom?: string;
-  inboundMail?: { zone: string; routes: { address: string; to: "operator" }[] };
-  edgeRules?: { zone: string };
   /** Rate-limit namespace ids; derived from the Worker's name unless set (`limiterNamespaces`). */
   limiters?: { write: string; request: string; session: string };
   /** False: no daily sweep and digest. */
@@ -126,7 +121,6 @@ export interface Deployment {
   redirects?: string[];
   /** No id: bound by name, found or created by cf. */
   d1: { name: string; id?: string };
-  readReplication?: "auto" | "disabled";
   r2: string;
   /** No id: cf creates or inherits the namespace. */
   kv?: string;
@@ -134,8 +128,6 @@ export interface Deployment {
   agentQueue: string;
   mailQueue: string;
   mailFrom?: string;
-  inboundMail?: { zone: string; routes: { address: string; to: "operator" }[] };
-  edgeRules?: { zone: string };
   limiters: { write: string; request: string; session: string };
   cron?: false;
 }
@@ -174,7 +166,8 @@ const LIMITER_BASE = 10_000_000;
  * positive integers, so two instances on one account must not share one (they would share
  * counters, TEMPRA-76). The name's hash picks one of 100,000,000 blocks of four ids from 10,000,000
  * up (the fourth is spare), so blocks never overlap, names collide only when their hashes fall in
- * one block, and every id stays clear of the operator's hand-picked 1001 to 3003 and under 2^31.
+ * one block, and every id stays clear of 1001 to 3003 (the retired hosted deployments' namespaces,
+ * which may still hold counters on the account) and under 2^31.
  */
 export function limiterNamespaces(worker: string): {
   write: string;
@@ -234,15 +227,12 @@ export function resolveDeployment(s: TempraSettings): Deployment {
       name: s.d1?.name ?? `${w}-accounts`,
       ...(s.d1?.id !== undefined && { id: s.d1.id }),
     },
-    ...(s.readReplication && { readReplication: s.readReplication }),
     r2: s.r2 ?? `${w}-blobs`,
     ...(s.kv !== undefined && { kv: s.kv }),
     queue: s.queues?.sweep ?? `${w}-sweep`,
     agentQueue: s.queues?.agent ?? `${w}-agent`,
     mailQueue: s.queues?.mail ?? `${w}-mail`,
     ...(mailFrom && { mailFrom }),
-    ...(s.inboundMail && { inboundMail: s.inboundMail }),
-    ...(s.edgeRules && { edgeRules: s.edgeRules }),
     limiters: s.limiters ?? limiterNamespaces(w),
     ...(s.cron === false && { cron: false as const }),
   };
@@ -418,7 +408,7 @@ export function workerConfig(
 
 /**
  * The Worker's cf config from settings, or from a function of cf's `--mode` that returns them
- * (the operator's deployments; an instance's `defineTempraInstance`).
+ * (an instance's `defineTempraInstance`, whose `--mode local` is local dev).
  */
 export function defineTempra(
   settings: TempraSettings | ((mode: string | undefined) => TempraSettings),

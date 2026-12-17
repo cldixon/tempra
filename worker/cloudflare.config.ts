@@ -4,138 +4,37 @@ export type { Deployment, TempraSettings } from "./config.ts";
 export { COMPATIBILITY, SESSION_REQUESTS_PER_MINUTE } from "./config.ts";
 
 /**
- * The operator's deployments of the Worker, for the `cf` CLI (`cf dev`, `cf build`, `cf deploy`,
- * `cf workers types`): `defineTempra` (config.ts) applied to three sets of settings, picked by
- * `--mode`. Scripts import this file too (scripts/cf.ts), so keep it free of Worker code imports.
+ * This repository's Worker for the `cf` CLI: local dev (`cf dev`, `bun run dev`, the gate), type
+ * generation (`cf workers types`) and dry runs (`cf deploy --dry-run`, CI's standalone build).
+ * Scripts import this file too (scripts/cf.ts), so keep it free of Worker code imports.
  *
- * `--mode staging` gives a separate Worker with its own D1, R2 and KV (v2 spec: Operations);
- * `--mode production` is production; `--mode preview` is one pull request's Worker, named by
- * TEMPRA_PR with its resource ids in TEMPRA_PREVIEW_D1_ID and TEMPRA_PREVIEW_KV_ID (scripts/preview.ts
- * sets them); no mode is local dev (`cf dev`), type generation and dry runs, as production.
- *
- * An instance (TEMPRA-243) is not chosen here: its own repo's cloudflare.config.ts calls
- * `defineTempraInstance` on its tempra.config.json, and has no modes. These three keep `--mode`,
- * and spell out every resource's name and id, so their config is what it was before instances
- * (test/config.test.ts holds it to that).
+ * Nothing deploys from here. Tempra is self-hosted (tempra-dev: decisions/self-hosted-instances):
+ * an owner's instance deploys from its own repo, whose cloudflare.config.ts calls
+ * `defineTempraInstance` on its tempra.config.json (TEMPRA-243), and CI's e2e job deploys a
+ * throwaway instance the same way (instance/scripts/e2e.ts). The hosted deployments this file
+ * used to build by `--mode` (production, staging and per-PR previews on tempra.dev) were deleted
+ * on 2026-12-14 (TEMPRA-322, TEMPRA-329).
  */
 
-const PRODUCTION: TempraSettings = {
+/**
+ * The D1 and KV ids are placeholders that name nothing in any account: local state is keyed by
+ * them (`.wrangler/state`), and scripts/cf.ts runs local D1 commands by id. A `--remote` command
+ * against them fails, as it should: nothing deploys this config.
+ */
+export const LOCAL: TempraSettings = {
   worker: "tempra",
   title: "Tempra",
   signin: "email",
   render: true,
-  renderWorker: "tempra-render",
-  // The app at the apex, the landing page its signed-out home (TEMPRA-276).
-  domain: "tempra.dev",
-  aliases: ["app.tempra.dev"],
-  redirects: ["www.tempra.dev"],
-  d1: { name: "tempra-accounts", id: "60dcce9c-4a20-44db-8d49-1ee040225c4d" },
-  readReplication: "auto",
-  r2: "tempra-blobs",
-  kv: "9e57232de5b940e4b2319f31da509f42",
-  queues: { sweep: "tempra-sweep", agent: "tempra-agent", mail: "tempra-mail" },
-  // mail.tempra.dev is onboarded for Cloudflare Email Sending.
-  mailFrom: "noreply@mail.tempra.dev",
-  // The contact address on the landing page's Terms and Privacy.
-  inboundMail: { zone: "tempra.dev", routes: [{ address: "hello@tempra.dev", to: "operator" }] },
-  edgeRules: { zone: "tempra.dev" },
-  // Production's namespaces since TEMPRA-76; an instance's are derived from its Worker's name.
-  limiters: { write: "1001", request: "1002", session: "1003" },
+  d1: { name: "tempra-accounts", id: "00000000-0000-4000-8000-00000000d1d1" },
+  kv: "00000000000040008000000000000a1d",
+  // A sending address, so mail is bound as on an instance with mail; locally it goes to
+  // /_dev/mail (DEV_SIGNIN=1), never out.
+  mailFrom: "noreply@mail.localhost.test",
+  local: true,
 };
 
-const STAGING: TempraSettings = {
-  worker: "tempra-staging",
-  title: "Tempra (staging)",
-  signin: "email",
-  render: true,
-  renderWorker: "tempra-render-staging",
-  domain: "staging.tempra.dev",
-  // Production's landing page, so staging shows what tempra.dev will.
-  d1: { name: "tempra-accounts-staging", id: "d66e1ceb-591e-419d-ba51-9cc32b87f658" },
-  readReplication: "auto",
-  r2: "tempra-blobs-staging",
-  kv: "b63bffc9b65743a99783013effb89324",
-  queues: {
-    sweep: "tempra-sweep-staging",
-    agent: "tempra-agent-staging",
-    mail: "tempra-mail-staging",
-  },
-  mailFrom: "noreply@mail.tempra.dev",
-  // One level under the zone, so the zone's certificate covers it.
-  // Staging's counters stay out of production's (TEMPRA-76). Namespaces are only ids, so they
-  // need no resource made.
-  limiters: { write: "2001", request: "2002", session: "2003" },
-};
+/** The local Worker, resolved: what scripts and render/cloudflare.config.ts read. */
+export const deployment: Deployment = resolveDeployment(LOCAL);
 
-/**
- * Pull request N's preview settings (tempra-dev library: delivery/preview-deployments): its own
- * Worker and resources on pr-N.tempra.dev, created and deleted by scripts/preview.ts. The ids are
- * known only once the resources exist, so they come from the environment; "" until then.
- */
-function previewSettings(pr: string, ids: { d1?: string; kv?: string } = {}): TempraSettings {
-  if (!/^[1-9][0-9]*$/.test(pr)) throw new Error(`Not a pull request number: ${pr || "(unset)"}`);
-  return {
-    worker: `tempra-pr-${pr}`,
-    title: `Tempra (PR ${pr})`,
-    signin: "email",
-    render: true,
-    renderWorker: `tempra-render-pr-${pr}`,
-    domain: `pr-${pr}.tempra.dev`,
-    d1: { name: `tempra-accounts-pr-${pr}`, id: ids.d1 ?? "" },
-    r2: `tempra-blobs-pr-${pr}`,
-    kv: ids.kv ?? "",
-    queues: {
-      sweep: `tempra-sweep-pr-${pr}`,
-      agent: `tempra-agent-pr-${pr}`,
-      mail: `tempra-mail-pr-${pr}`,
-    },
-    mailFrom: "noreply@mail.tempra.dev",
-    // Previews are short-lived; the daily sweep and digest run on staging and production only.
-    cron: false,
-    // One set for every preview: each has its own D1, so keys rarely meet, and never production's.
-    limiters: { write: "3001", request: "3002", session: "3003" },
-  };
-}
-
-/** Pull request N's preview, resolved (scripts/preview.ts). */
-export function previewDeployment(pr: string, ids: { d1?: string; kv?: string } = {}): Deployment {
-  return resolveDeployment(previewSettings(pr, ids));
-}
-
-/** The CLI's environment; the Worker's tsconfig has no Node types, so it is reached by hand. */
-const env: Record<string, string | undefined> =
-  (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
-
-/** The settings a mode names: production for none (local dev, types, dry runs) and "production". */
-function settingsFor(mode: string | undefined): TempraSettings {
-  return mode === "preview"
-    ? previewSettings(env.TEMPRA_PR ?? "", {
-        d1: env.TEMPRA_PREVIEW_D1_ID,
-        kv: env.TEMPRA_PREVIEW_KV_ID,
-      })
-    : mode === "staging"
-      ? STAGING
-      : PRODUCTION;
-}
-
-/**
- * The deployment a mode names, resolved: production for none (local dev, types, dry runs) and for
- * "production". render/cloudflare.config.ts reads it too.
- */
-export function deploymentFor(mode: string | undefined): Deployment {
-  return resolveDeployment(settingsFor(mode));
-}
-
-export default defineTempra((mode) => {
-  const s = settingsFor(mode);
-  // The operator's deployments bind D1 and KV by id, never by name: a preview whose ids are
-  // missing would otherwise make a second database beside its own.
-  if (!s.d1?.id || !s.kv) {
-    throw new Error(
-      `The ${s.worker} deployment's D1 and KV ids are not set in cloudflare.config.ts.`,
-    );
-  }
-  // No mode: local dev, type generation and dry runs. `cf dev` would send local requests to the
-  // custom domain, so the domain is attached only with an explicit --mode.
-  return { ...s, local: !mode };
-});
+export default defineTempra(LOCAL);
