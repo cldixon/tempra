@@ -114,6 +114,7 @@ export function readSettings(path: string): Partial<TempraFile> | null {
 export function writeSettings(path: string, settings: Partial<TempraFile>): void {
   const order: (keyof TempraFile)[] = [
     "worker",
+    "account",
     "domain",
     "title",
     "signin",

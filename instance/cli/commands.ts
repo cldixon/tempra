@@ -14,6 +14,7 @@ import { join } from "node:path";
 import {
   type Deployment,
   loadTempraConfig,
+  readConfigFile,
   resolveDeployment,
   configPath as settingsPath,
   type TempraFile,
@@ -62,6 +63,7 @@ import {
 } from "./ownership.ts";
 import {
   askSettings,
+  CONFIG_FILE,
   domainProblem,
   readSettings,
   workerNameProblem,
@@ -144,6 +146,7 @@ export class CliError extends Error {}
 /** Runs one command line; resolves to the exit code. */
 export async function main(argv: string[], ctx: Ctx): Promise<number> {
   const [command, ...rest] = argv;
+  useAccount(ctx);
   try {
     switch (command) {
       case "setup":
@@ -201,6 +204,35 @@ export function settings(ctx: Ctx): TempraFile {
   } catch (e) {
     throw new CliError(`${(e as Error).message}\nRun \`bun run setup\` to write one.`);
   }
+}
+
+/**
+ * Gives cf the account in the settings file, unless CLOUDFLARE_ACCOUNT_ID names one: cf then never
+ * looks the account up, which a deploy-only token cannot do and a login to several cannot settle.
+ */
+function useAccount(ctx: Ctx): void {
+  if (ctx.env.CLOUDFLARE_ACCOUNT_ID) return;
+  let account: unknown;
+  try {
+    account = readConfigFile(ctx.dir, ctx.env)?.account;
+  } catch {
+    return; // The command that reads the settings says what is wrong with them.
+  }
+  if (typeof account === "string" && account.trim()) {
+    ctx.env.CLOUDFLARE_ACCOUNT_ID = account.trim();
+  }
+}
+
+/** Saves the instance's account in the settings file; false when there is no file to save it in. */
+function saveAccount(ctx: Ctx, account: string): boolean {
+  const path = settingsPath(ctx.dir, ctx.env);
+  const file = readSettings(path);
+  if (!file) return false;
+  if (file.account !== account) {
+    writeSettings(path, { ...file, account });
+    ctx.log(`Saved the Cloudflare account's id in ${path}.`);
+  }
+  return true;
 }
 
 export function deployment(ctx: Ctx): Deployment {
@@ -595,6 +627,8 @@ export interface Checked {
   plan: string[];
   /** The Cloudflare login's email, when cf reports one (the owner's email's default). */
   loginEmail: string | null;
+  /** The id of the account the instance is in, which setup saves in the settings file. */
+  account: string | null;
   /** Whether the instance already has an owner; null when that cannot be read yet. */
   owned: boolean | null;
   /** The instance's host when it is known before deploying (a domain, or a known workers.dev). */
@@ -631,6 +665,7 @@ export async function check(
     gaps,
     plan,
     loginEmail: null,
+    account: null,
     owned: null,
     host: d.host ?? null,
     team: null,
@@ -651,7 +686,7 @@ export async function check(
   const list = accounts.map((a) => `    export CLOUDFLARE_ACCOUNT_ID=${a.id}   # ${a.name ?? ""}`);
   if (chosen && accounts.length && !accounts.some((a) => a.id === chosen)) {
     gaps.push(
-      `CLOUDFLARE_ACCOUNT_ID is not an account this login reaches. It reaches:\n${list.join("\n")}`,
+      `The instance's account, ${chosen} ("account" in ${CONFIG_FILE}, or CLOUDFLARE_ACCOUNT_ID), is not one this login reaches. It reaches:\n${list.join("\n")}`,
     );
     return result;
   }
@@ -668,6 +703,7 @@ export async function check(
     return result;
   }
   const account = accounts.find((a) => a.id === chosen) ?? accounts[0];
+  result.account = chosen ?? account?.id ?? null;
   ctx.log(
     `Cloudflare: ${result.loginEmail ?? "signed in"}${account?.name ? `, account "${account.name}"` : ""}`,
   );
@@ -921,6 +957,7 @@ export async function setup(ctx: Ctx, argv: string[]): Promise<void> {
       `Nothing was changed. Fix ${checked.gaps.length === 1 ? "this" : "these"} first:\n\n${checked.gaps.map((g) => `  - ${g}`).join("\n")}`,
     );
   }
+  if (checked.account) saveAccount(ctx, checked.account);
 
   let email: string | null = null;
   if (checked.owned) {
@@ -1098,7 +1135,7 @@ export async function dev(ctx: Ctx, args: string[]): Promise<number> {
  * its KV namespace (OAuth), R2 bucket, D1 database (migrations) and Queues; Workers Routes on the
  * instance's zone with a domain (its Custom Domain). Nothing for Access (setup makes the
  * application on the owner's machine; a deploy never calls it), and nothing to read the user or
- * list accounts: the workflow gives cf CLOUDFLARE_ACCOUNT_ID, so cf never looks the account up.
+ * list accounts: the CLI gives cf the settings file's account, so cf never looks it up.
  */
 export function deployPermissions(
   withDomain: boolean,
@@ -1139,8 +1176,9 @@ export function tokenUrl(name: string, accountId: string, zone?: { id: string } 
 
 /**
  * Deploy on push: opens the token page with what `tempra deploy` needs, for this account (and
- * zone) only, reads the token from a hidden prompt (never shown or logged), then stores it, and
- * the account's id, as the GitHub repository's secrets with gh when it can; else says how.
+ * zone) only, reads the token from a hidden prompt (never shown or logged), then stores it as
+ * the GitHub repository's one secret with gh when it can; else says how. The account's id is not a
+ * credential: it goes in the settings file, which is committed.
  */
 export async function ci(ctx: Ctx, _args: string[]): Promise<void> {
   const d = deployment(ctx);
@@ -1158,6 +1196,9 @@ export async function ci(ctx: Ctx, _args: string[]): Promise<void> {
         : "The token is made for one account: sign in with `bunx cf auth login`, or set CLOUDFLARE_ACCOUNT_ID, then run ci again.",
     );
   }
+  const accountNote = saveAccount(ctx, accountId)
+    ? `Commit and push ${CONFIG_FILE} if its "account" is new: the deploy reads it.`
+    : `There is no ${CONFIG_FILE} to hold the account, so also set CLOUDFLARE_ACCOUNT_ID=${accountId} in the workflow's environment.`;
   const zone = d.host ? await findZone(ctx, d.host, accountId) : undefined;
   const url = tokenUrl(`Tempra deploy (${d.name})`, accountId, zone);
   const pick =
@@ -1180,7 +1221,7 @@ export async function ci(ctx: Ctx, _args: string[]): Promise<void> {
   const ghReady = github && (await ctx.exec(["gh", "auth", "status"])).code === 0;
   if (!ghReady) {
     ctx.log(
-      `${github ? "gh is not signed in" : "This folder has no GitHub remote, or gh is not installed"}, so the token was not stored. In the repository's settings (Secrets and variables, Actions) add:\n  - CLOUDFLARE_API_TOKEN: the token you just made\n  - CLOUDFLARE_ACCOUNT_ID: ${accountId}\nThen every push to main deploys.`,
+      `${github ? "gh is not signed in" : "This folder has no GitHub remote, or gh is not installed"}, so the token was not stored. In the repository's settings (Secrets and variables, Actions) add:\n  - CLOUDFLARE_API_TOKEN: the token you just made\nThen every push to main deploys. ${accountNote}`,
     );
     return;
   }
@@ -1190,12 +1231,8 @@ export async function ci(ctx: Ctx, _args: string[]): Promise<void> {
       `gh could not set CLOUDFLARE_API_TOKEN:\n${set.output.split(token).join("…")}`,
     );
   }
-  const acc = await ctx.exec(["gh", "secret", "set", "CLOUDFLARE_ACCOUNT_ID"], {
-    input: accountId,
-  });
-  if (acc.code !== 0) throw new CliError(`gh could not set CLOUDFLARE_ACCOUNT_ID:\n${acc.output}`);
   ctx.log(
-    `Stored CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in ${github}. Every push to main now deploys (.github/workflows/deploy.yml).`,
+    `Stored CLOUDFLARE_API_TOKEN in ${github}. Every push to main now deploys (.github/workflows/deploy.yml). ${accountNote}`,
   );
 }
 

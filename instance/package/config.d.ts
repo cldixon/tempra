@@ -11,6 +11,8 @@ export interface AccessSettings {
 export interface TempraFile {
   /** The Worker's name; also names the instance's database, bucket and queues. */
   worker: string;
+  /** The id of the Cloudflare account it is in; `tempra setup` and `tempra ci` write it. */
+  account?: string;
   /** A custom domain on a zone in the same account; without one, workers.dev serves the instance. */
   domain?: string | null;
   title?: string;

@@ -40,6 +40,12 @@ export interface MailSettings {
 export interface TempraFile {
   /** The Worker's name; also names every resource the instance makes. */
   worker: string;
+  /**
+   * The id of the Cloudflare account the instance is in (`tempra setup` and `tempra ci` write it).
+   * Not a credential. The CLI passes it to cf as CLOUDFLARE_ACCOUNT_ID, which wins when it is set,
+   * so a deploy-only token, which cannot look the account up, is all CI needs.
+   */
+  account?: string;
   /** A custom domain on a zone in the same account. Without one, workers.dev serves the instance. */
   domain?: string | null;
   /** The instance's name for people. Read and typed; the Worker binds no title yet. */
@@ -475,8 +481,8 @@ function node(): NodeModules {
   };
 }
 
-/** Environment variables that override the file, for CI. */
-export const ENV: Record<Exclude<keyof TempraFile, "access" | "mail">, string> = {
+/** Environment variables that override the file, for CI. (`account`'s is cf's CLOUDFLARE_ACCOUNT_ID.) */
+export const ENV: Record<Exclude<keyof TempraFile, "account" | "access" | "mail">, string> = {
   worker: "TEMPRA_WORKER",
   domain: "TEMPRA_DOMAIN",
   title: "TEMPRA_TITLE",

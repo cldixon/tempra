@@ -149,13 +149,17 @@ bun run secrets set BRUTAL_INGEST_KEY`;
   <h2 id="deploy-on-push">Deploy on push</h2>
   <p>
     Commit the folder to a GitHub repository. Its workflow deploys every push to <code>main</code>
-    once the repository has the secrets <code>CLOUDFLARE_API_TOKEN</code> and
-    <code>CLOUDFLARE_ACCOUNT_ID</code>:
+    once the repository has the secret <code>CLOUDFLARE_API_TOKEN</code>:
   </p>
   <pre><code>bun run ci</code></pre>
   <p>
     That opens Cloudflare's token page with exactly the permissions a deploy needs, reads the
-    token without showing it, and sets both secrets with <code>gh</code>.
+    token without showing it, and sets the secret with <code>gh</code>.
+  </p>
+  <p>
+    The deploy also needs to know your Cloudflare account's id. Setup and <code>bun run ci</code>
+    write it as <code>account</code> in <code>tempra.config.json</code>, so you never type it. It
+    says where to deploy and gives no access, so commit it with the other settings.
   </p>
 
   <h2 id="look-after-it">Look after it</h2>
