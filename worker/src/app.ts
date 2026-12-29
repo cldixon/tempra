@@ -427,6 +427,15 @@ function queryFacts(
   });
 }
 
+/**
+ * An unhandled error's message, and what the platform says of a failed Durable Object call, as its
+ * log line: an error from the platform can reach Workers Logs as a bare stack, which names neither.
+ */
+export function unhandled(err: Error) {
+  const { remote, retryable, overloaded } = err as Error & Record<string, unknown>;
+  return { unhandled: String(err), remote, retryable, overloaded };
+}
+
 export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   const app = new Hono<Env>();
 
@@ -450,7 +459,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
       }
       return c.json(err.toJSON(), err.status as 400);
     }
-    console.error(err);
+    console.error(JSON.stringify(unhandled(err)), err);
     // A person's page load gets a page, never raw JSON (V-1); the API and MCP keep JSON.
     if (wantsPage(c.req.raw)) {
       return messagePage(
