@@ -235,6 +235,7 @@ describe("an instance with only the required parts", () => {
       ["render", false],
       ["posters", false],
       ["limits", false],
+      ["feedback", false],
     ]);
   });
 });
@@ -301,6 +302,8 @@ describe("GET /api/v1/instance/parts", () => {
         SESSION_LIMITER: {},
         // A key but no AGENT_QUEUE: @tempra is off.
         ANTHROPIC_API_KEY: "sk-test",
+        // An address but no key: agent feedback is off.
+        BRUTAL_URL: "https://brutal.acme.example",
       },
     });
     const r = await s.app.request("/api/v1/instance/parts");
@@ -315,6 +318,7 @@ describe("GET /api/v1/instance/parts", () => {
       render: false,
       posters: false,
       limits: true,
+      feedback: false,
     });
     expect(parts.find((p) => p.id === "render")).toEqual({
       id: "render",

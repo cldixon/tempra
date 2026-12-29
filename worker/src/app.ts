@@ -27,6 +27,7 @@ import {
   withDimensions,
 } from "./client";
 import { bundleStream, exportFormat } from "./export-bundle";
+import type { AgentFeedback } from "./feedback";
 import { type FetchFn, fetchBlob } from "./fetch-source";
 import { splitFrontmatter } from "./format/page";
 import { normalizePath, underPrefix } from "./format/paths";
@@ -163,6 +164,8 @@ export interface Deps extends RateLimitDeps {
   notifications?: Notifications | null;
   /** The managed agent's queue and its "replying" presence (TEMPRA-222); absent, @tempra is plain text. */
   managed?: ManagedDeps | null;
+  /** The tool agents report problems with Tempra's own tools by (TEMPRA-336, feedback.ts); absent, none. */
+  feedback?: AgentFeedback;
   /**
    * Draws a Mermaid source to SVG (and PNG) through the render Worker (render.ts, TEMPRA-165);
    * absent, or with no RENDER binding, it answers "render unavailable".

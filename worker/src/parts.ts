@@ -6,7 +6,7 @@
  * missing, and Tempra works a little less fully without it. Free of Worker APIs: it only looks.
  */
 
-export type PartId = "email" | "agent" | "images" | "render" | "posters" | "limits";
+export type PartId = "email" | "agent" | "images" | "render" | "posters" | "limits" | "feedback";
 
 export interface Part {
   id: PartId;
@@ -53,6 +53,11 @@ export function emailOn(env: Env): boolean {
   return !!(o.EMAIL && env.MAIL_FROM && o.MAIL_QUEUE);
 }
 
+/** Whether agents are offered the feedback tool: Brutal's address and an ingest key, both set. */
+export function feedbackOn(env: Pick<Env, "BRUTAL_URL" | "BRUTAL_INGEST_KEY">): boolean {
+  return !!(env.BRUTAL_URL?.trim() && env.BRUTAL_INGEST_KEY?.trim());
+}
+
 const pick = (on: boolean, yes: string, no: string) => (on ? yes : no);
 
 /** Each optional part, on or off, in the order the settings page lists them. */
@@ -63,6 +68,7 @@ export function instanceParts(env: Env): Part[] {
   const images = !!o.IMAGES;
   const render = !!o.RENDER;
   const limits = limitersBound(env);
+  const feedback = feedbackOn(env);
   return [
     {
       id: "email",
@@ -122,6 +128,16 @@ export function instanceParts(env: Env): Part[] {
         limits,
         "Writes and requests are limited per minute, so a runaway agent is slowed down.",
         "Nothing is limited per minute.",
+      ),
+    },
+    {
+      id: "feedback",
+      on: feedback,
+      label: "Agent feedback",
+      detail: pick(
+        feedback,
+        "Agents can report problems with Tempra's tools. Reports go to your Brutal.",
+        "Agents can't report problems with Tempra's tools. It needs the address and a key of a Brutal of yours.",
       ),
     },
   ];

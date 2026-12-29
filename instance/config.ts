@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineTempra as defineWorker, loadTempraConfig } from "../worker/config.ts";
 
@@ -25,6 +26,13 @@ export {
   type TempraFile,
 } from "../worker/config.ts";
 
+/** This package's version, from the package.json beside this file, here and once packed. */
+const VERSION = (
+  JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf-8")) as {
+    version: string;
+  }
+).version;
+
 /** The prebuilt Worker the package ships, next to the bundled config.js. */
 export const BUNDLED_WORKER = join(import.meta.dirname, "worker", "index.js");
 
@@ -49,6 +57,7 @@ export function defineTempra({ dir, entrypoint }: { dir: string; entrypoint?: st
     return {
       ...settings,
       local,
+      version: VERSION,
       entrypoint: entrypoint ?? BUNDLED_WORKER,
       ...(local && { d1: { id: LOCAL_D1_ID } }),
     };

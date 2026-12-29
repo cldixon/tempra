@@ -123,6 +123,7 @@ test("the docs are one page with the commands an owner runs", async () => {
     "bun run destroy",
     "bun run ci",
     "bun run secrets set ANTHROPIC_API_KEY",
+    "bun run secrets set BRUTAL_INGEST_KEY",
     "https://<your-host>/mcp",
   ]) {
     expect(docs).toContain(said);

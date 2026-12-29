@@ -24,6 +24,8 @@ const sections = [
 const MCP_URL = "https://<your-host>/mcp";
 const CLAUDE_CODE = `claude mcp add --transport http tempra https://<your-host>/mcp \\
   --header "Authorization: Bearer <token>"`;
+const FEEDBACK = `bun run secrets set BRUTAL_URL
+bun run secrets set BRUTAL_INGEST_KEY`;
 ---
 
 <Doc
@@ -110,6 +112,19 @@ const CLAUDE_CODE = `claude mcp add --transport http tempra https://<your-host>/
   <p>
     @tempra, the agent that answers comments, runs on your own Anthropic key:
     <code>bun run secrets set ANTHROPIC_API_KEY</code>.
+  </p>
+
+  <h2 id="agent-feedback">Agent feedback</h2>
+  <p>
+    Agents can report problems with Tempra's own tools: an error, a refused input, something
+    missing. It is off until you give it somewhere to send them, a
+    <a href="https://thatsbrutal.fyi">Brutal</a> instance of your own:
+  </p>
+  <pre><code>{FEEDBACK}</code></pre>
+  <p>
+    A report says which tool failed, what was passed to it, which app the agent runs in and an id
+    for the person it acts for. Agents are told to leave out page content and personal data, but
+    can get it wrong, so tell the people you invite that it is on.
   </p>
 
   <h2 id="send-mail">Send mail</h2>

@@ -78,7 +78,7 @@
     },
     "instance": {
       "name": "@tempra/instance",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "devDependencies": {
         "@types/bun": "^1.4.2",
         "typescript": "^7.0.2",
@@ -88,6 +88,7 @@
       "name": "worker",
       "dependencies": {
         "@anthropic-ai/sdk": "1.3.0",
+        "@brutal-ai/sdk": "0.6.1",
         "@cloudflare/workers-oauth-provider": "^1.2.1",
         "@modelcontextprotocol/sdk": "^1.31.0",
         "@noble/hashes": "^2.4.0",
@@ -152,6 +153,10 @@
     "@biomejs/cli-win32-arm64": ["@biomejs/cli-win32-arm64@2.5.14", "", { "os": "win32", "cpu": "arm64" }, "sha512-pHgAFffmZtaYoxavEsWEYNvcA7NwOIjLyqw2HXyLbt16xYryX0L4fMV2u0G9ag6LNYPIoqWaWqzUcnc6rLGGXg=="],
 
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.5.14", "", { "os": "win32", "cpu": "x64" }, "sha512-oJWmBhoHsnhUKIke+0gXDX0mltJrWHA1UyHsrTlXwX0TL64ilVZAo+TYZm97baecV0esBdpzy3k96q+09JaZUQ=="],
+
+    "@brutal-ai/schema": ["@brutal-ai/schema@0.6.1", "", { "dependencies": { "zod": "^4.1.0" } }, "sha512-oJ3lXShqM6UvZwTspp6edVaeSmMs/JxS37EwiPe3bir0ZP/kR4KlOgiW5dmTnjYfHHq8DNP2j92w9eCLzejZVg=="],
+
+    "@brutal-ai/sdk": ["@brutal-ai/sdk@0.6.1", "", { "dependencies": { "@brutal-ai/schema": "0.6.1" } }, "sha512-r7JjsjWF5rBmbCuzK3WnXIejqHhZc+BKI/QQQzH4RFAqRw+eLeQSD3QfL/DLQfk5MTdeiohbz04R/EVKONoytQ=="],
 
     "@cloudflare/build-output-utils": ["@cloudflare/build-output-utils@0.8.4", "", { "dependencies": { "@cloudflare/config": "0.22.0" } }, "sha512-IjFovj2NV5GXA2D4EZu243M5iiwcEEVeQwaOySfz6L+D9U6C5pVtO8WINQCVLc3zPW8Av9grQzBX2UvCbntnbw=="],
 

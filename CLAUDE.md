@@ -77,7 +77,7 @@ fixtures/        Google's four sample OKF bundles, vendored unchanged; do not ed
 - **Svelte runes**: never destructure a hook's result; hooks take getters for changing arguments. `app/overview.md` in tempra-dev has the rest.
 - **App tests** run with `bun test --conditions browser` (the package's `test` script). A failing fixture in `app/reader.test.ts` or `editor/editor.test.ts` is a bug, not a fixture to skip.
 - **MCP tool descriptions and `INSTRUCTIONS`** in `worker/src/mcp/server.ts` carry the agent workflow; keep them in step with `skills/tempra/SKILL.md`.
-- **Dependencies pinned exactly stay pinned**: cf, wrangler, Pele, Vega, `@anthropic-ai/sdk`, ext-apps.
+- **Dependencies pinned exactly stay pinned**: cf, wrangler, Pele, Vega, `@anthropic-ai/sdk`, `@brutal-ai/sdk` (used only in `worker/src/feedback.ts`), ext-apps.
 - **Naming**: the product is Tempra, and a page is a "page" everywhere. OKF is only an import and export format (`format=okf`). No `okf-tool` or `okf-service` names.
 
 ## Cloudflare

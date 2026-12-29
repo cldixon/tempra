@@ -11,6 +11,14 @@ interface AuthEnv {
   DEV_SIGNIN?: string;
   /** The managed agent's model key (TEMPRA-222, secret); without it @tempra is off. */
   ANTHROPIC_API_KEY?: string;
+  /**
+   * Agent feedback (TEMPRA-336, feedback.ts): the address of the owner's Brutal and an ingest key
+   * of its project. Both are set as secrets; without both, agents are offered no feedback tool.
+   */
+  BRUTAL_URL?: string;
+  BRUTAL_INGEST_KEY?: string;
+  /** The installed @tempra/instance version (config.ts `version`); unset outside an instance. */
+  TEMPRA_VERSION?: string;
   /** Local dev and the gate: "fake" runs the managed agent on a scripted stand-in (DEV_SIGNIN=1 only). */
   AGENT_MODEL?: string;
   /** Injected by the OAuth provider into the default handler's env. */
