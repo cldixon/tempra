@@ -121,16 +121,17 @@ export const SETUP_BUN_SHA = "0c5077e51419868618aeaa5fe8019c62421857d6";
 
 /**
  * Deploys on every push to main with the repository's CLOUDFLARE_API_TOKEN; skips without it. The
- * secrets reach only the deploy step (not checkout or `bun install`, which runs packages' install
+ * token reaches only the deploy step (not checkout or `bun install`, which runs packages' install
  * scripts), and the actions are pinned to commits, their versions in comments.
  */
 export const DEPLOY_WORKFLOW = `name: Deploy
 
-# Deploys this Tempra instance on every push to main with the repository secrets
-# CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. \`bun run ci\` makes the token (Workers, KV, R2,
-# D1 and Queues on this account, Workers Routes on the instance's zone; no Access permissions: a
-# deploy never calls Access) and sets both secrets with gh. Without the token it skips with a
-# notice. The secrets are given to the deploy step only. \`tempra deploy\` never prints a setup code.
+# Deploys this Tempra instance on every push to main with the repository secret
+# CLOUDFLARE_API_TOKEN. \`bun run ci\` makes the token (Workers, KV, R2, D1 and Queues on this
+# account, Workers Routes on the instance's zone; no Access permissions: a deploy never calls
+# Access) and sets it with gh. The account is "account" in tempra.config.json, which
+# setup and \`bun run ci\` write. Without the token it skips with a notice. The token is given to the
+# deploy step only. \`tempra deploy\` never prints a setup code.
 on:
   push:
     branches: [main]
@@ -166,10 +167,7 @@ jobs:
         if: env.HAS_TOKEN == 'true'
         env:
           CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ACCOUNT: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          if [ -n "$ACCOUNT" ]; then export CLOUDFLARE_ACCOUNT_ID="$ACCOUNT"; fi
-          bun run deploy
+        run: bun run deploy
 `;
 
 function readme(name: string): string {
@@ -220,9 +218,13 @@ domain to send from. On Workers Free, Cloudflare delivers only to addresses veri
 **Update Tempra:** \`bun run update\`, then commit \`package.json\` and \`bun.lock\`.
 
 **Deploy on push (optional).** \`.github/workflows/deploy.yml\` deploys every push to \`main\` once
-this repository has the secrets \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\`. \`bun run ci\`
-opens Cloudflare's token page with the permissions filled in, reads the token without showing it,
-and sets both secrets with \`gh\` (or says how to add them yourself).
+this repository has the secret \`CLOUDFLARE_API_TOKEN\`. \`bun run ci\` opens Cloudflare's token page
+with the permissions filled in, reads the token without showing it, and sets the secret with \`gh\`
+(or says how to add it yourself).
+
+**Which Cloudflare account.** \`account\` in \`tempra.config.json\` is your Cloudflare account's id.
+\`bun run setup\` and \`bun run ci\` write it; you never type it. It says where to deploy and gives no
+access, so it is committed with the other settings. \`CLOUDFLARE_ACCOUNT_ID\`, when set, wins over it.
 
 **The end.** \`bun run destroy\` lists everything of the instance in your account (its Worker with
 every library, database, bucket, queues, KV namespace and Access application), asks you to type the

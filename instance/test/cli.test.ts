@@ -473,6 +473,10 @@ interface Options extends Account {
 }
 
 /** A folder and a Ctx whose cf, terminal and machine are stand-ins that record what was asked. */
+/** The folder's tempra.config.json as it is now. */
+const savedConfig = (h: { dir: string }) =>
+  JSON.parse(readFileSync(join(h.dir, "tempra.config.json"), "utf-8"));
+
 function harness(o: Options = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tempra-cli-"));
   dirs.push(dir);
@@ -806,6 +810,25 @@ describe("setup: check first", () => {
     expect(await main(["setup", "--email", "owner@example.com"], picked.ctx)).toBe(0);
     expect(picked.out()).toContain('account "Side project"');
     expect(calls(picked, "zones list")[0]).toContain("acc2");
+    // Setup saves the account, so the next command needs no variable.
+    expect(savedConfig(picked).account).toBe("acc2");
+  });
+
+  test("the settings file's account is cf's, unless CLOUDFLARE_ACCOUNT_ID names another", async () => {
+    const config = { worker: "acme-docs", account: "acc2", signin: "access" };
+    const h = harness({ config });
+    expect(await main(["deploy", "--dry-run"], h.ctx)).toBe(0);
+    expect(h.ctx.env.CLOUDFLARE_ACCOUNT_ID).toBe("acc2");
+
+    const named = harness({ config, env: { CLOUDFLARE_ACCOUNT_ID: "acc1" } });
+    expect(await main(["deploy", "--dry-run"], named.ctx)).toBe(0);
+    expect(named.ctx.env.CLOUDFLARE_ACCOUNT_ID).toBe("acc1");
+
+    const wrong = harness({ config, whoami: { accounts: [{ id: "acc1", name: "Acme" }] } });
+    expect(await main(["setup", "--email", "owner@example.com"], wrong.ctx)).toBe(1);
+    expect(wrong.out()).toContain("acc2");
+    expect(wrong.out()).toContain("is not one this login reaches");
+    expect(savedConfig(wrong).account).toBe("acc2");
   });
 
   test("every gap is reported at once, each with its fix, before anything is made", async () => {
@@ -2089,7 +2112,7 @@ describe("ci", () => {
     expect(several.asked).toEqual([]);
   });
 
-  test("reads the token hidden, stores it and the account with gh, and never shows it", async () => {
+  test("reads the token hidden, stores it with gh and the account in the settings, and never shows it", async () => {
     const h = harness({ answers: ["  cf-token-secret  "] });
     expect(await main(["ci"], h.ctx)).toBe(0);
     expect(h.asked).toEqual([{ q: "Paste the token (hidden):", secret: true }]);
@@ -2097,10 +2120,11 @@ describe("ci", () => {
     expect(h.opened[0]).toContain("workers_routes"); // a domain: Workers Routes on the zone
     expect(h.execs.filter((e) => e.cmd[1] === "secret")).toEqual([
       { cmd: ["gh", "secret", "set", "CLOUDFLARE_API_TOKEN"], input: "cf-token-secret" },
-      { cmd: ["gh", "secret", "set", "CLOUDFLARE_ACCOUNT_ID"], input: "acc1" },
     ]);
     expect(h.out()).not.toContain("cf-token-secret");
-    expect(h.out()).toContain("Stored CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in acme/docs");
+    expect(h.out()).toContain("Stored CLOUDFLARE_API_TOKEN in acme/docs");
+    expect(savedConfig(h).account).toBe("acc1");
+    expect(h.out()).toContain("Commit and push tempra.config.json");
     // The token never goes on a command line.
     expect(h.execs.flatMap((e) => e.cmd).join(" ")).not.toContain("cf-token-secret");
   });
@@ -2111,7 +2135,8 @@ describe("ci", () => {
       expect(await main(["ci"], h.ctx)).toBe(0);
       expect(h.execs.filter((e) => e.cmd[1] === "secret")).toEqual([]);
       expect(h.out()).toContain("CLOUDFLARE_API_TOKEN: the token you just made");
-      expect(h.out()).toContain("CLOUDFLARE_ACCOUNT_ID: acc1");
+      expect(h.out()).not.toContain("CLOUDFLARE_ACCOUNT_ID");
+      expect(savedConfig(h).account).toBe("acc1");
       expect(h.out()).not.toContain("cf-token-secret");
     }
   });

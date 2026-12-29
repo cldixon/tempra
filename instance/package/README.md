@@ -34,6 +34,11 @@ prints the URL to sign in at. Inside the folder:
 `bun run update` applies the migrations the new version ships. Mail needs a custom domain: an
 instance on workers.dev has none to send from.
 
+**Deploy on push (optional).** The folder's GitHub workflow needs one secret, `CLOUDFLARE_API_TOKEN`,
+which `bun run ci` makes and stores. The Cloudflare account's id is not a secret: setup and
+`bun run ci` write it as `account` in `tempra.config.json`, and it is committed with the rest.
+`CLOUDFLARE_ACCOUNT_ID`, when set, wins over it.
+
 **Agent feedback (optional).** Agents connected to the instance can report problems with Tempra's
 tools: an error, a refused input, a missing capability. Reports go to a
 [Brutal](https://thatsbrutal.fyi) instance of your own, once you set its address and an ingest key

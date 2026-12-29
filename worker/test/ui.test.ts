@@ -495,9 +495,11 @@ describe("errors as pages (V-1)", () => {
 
   test("an uncaught error is a 500 page for a browser, JSON for the API", async () => {
     const s = setup();
-    s.accounts.reachable = () => Promise.reject(new Error("boom"));
+    s.accounts.reachable = () =>
+      Promise.reject(Object.assign(new Error("boom"), { retryable: true }));
     const errors = console.error;
-    console.error = () => {};
+    const logged: unknown[] = [];
+    console.error = (line: unknown) => logged.push(line);
     try {
       const r = await s.app.request("/", browser);
       expect(r.status).toBe(500);
@@ -508,6 +510,8 @@ describe("errors as pages (V-1)", () => {
       const api = await s.app.request("/api/v1/libraries", browser);
       expect(api.status).toBe(500);
       expect((await api.json()) as object).toEqual({ error: "Internal error.", code: "internal" });
+      // The log, not the answer, says what failed and what the platform said of it.
+      expect(JSON.parse(String(logged[0]))).toEqual({ unhandled: "Error: boom", retryable: true });
     } finally {
       console.error = errors;
     }
