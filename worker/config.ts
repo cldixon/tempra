@@ -104,6 +104,8 @@ export interface TempraSettings extends TempraFile {
   limiters?: { write: string; request: string; session: string };
   /** False: no daily sweep and digest. */
   cron?: false;
+  /** The @tempra/instance version (instance/config.ts), bound as TEMPRA_VERSION for agent feedback. */
+  version?: string;
 }
 
 /**
@@ -138,6 +140,7 @@ export interface Deployment {
   edgeRules?: { zone: string };
   limiters: { write: string; request: string; session: string };
   cron?: false;
+  version?: string;
 }
 
 /**
@@ -245,6 +248,7 @@ export function resolveDeployment(s: TempraSettings): Deployment {
     ...(s.edgeRules && { edgeRules: s.edgeRules }),
     limiters: s.limiters ?? limiterNamespaces(w),
     ...(s.cron === false && { cron: false as const }),
+    ...(s.version && { version: s.version }),
   };
 }
 
@@ -410,8 +414,12 @@ export function workerConfig(
         ? {}
         : { RENDER: bindings.worker({ worker: d.render, exportName: "Renderer" }) }),
 
+      // The installed package's version, which agent feedback carries (TEMPRA-336).
+      ...(d.version ? { TEMPRA_VERSION: bindings.text(d.version) } : {}),
+
       // Secrets (typed in src/env.d.ts): SETUP_CODE, ANTHROPIC_API_KEY (the managed agent's
-      // model, TEMPRA-222). For local dev, copy .dev.vars.sample to .dev.vars.
+      // model, TEMPRA-222), BRUTAL_URL and BRUTAL_INGEST_KEY (agent feedback, TEMPRA-336). For
+      // local dev, copy .dev.vars.sample to .dev.vars.
     },
   };
 }

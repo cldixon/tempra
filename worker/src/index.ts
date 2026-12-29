@@ -7,6 +7,7 @@ import { d1BlobRefs } from "./blobrefs";
 import { makeClient, r2BlobStore, recordingBlobStore } from "./client";
 import { routedDb, withD1Session } from "./d1session";
 import { type Caller, callerOf, FEED_SOCKETS_PER_ACCOUNT } from "./feed";
+import { agentFeedback } from "./feedback";
 import { deleteVariants, imagesService, r2VariantCache } from "./images";
 import { type Library, refuseFeed } from "./library";
 import { healthDigest } from "./library-health";
@@ -231,6 +232,7 @@ const depsFor = (env: Env): Deps => {
     outbox: mailOutbox(env),
     notifications: d1Notifications(db),
     managed: managedDeps(env),
+    feedback: agentFeedback(env),
     rateLimit: rateLimiter(env),
     // Not bound in local dev, nor without `render: true` (cloudflare.config.ts): then there is
     // no renderer, and MCP offers no `render`.

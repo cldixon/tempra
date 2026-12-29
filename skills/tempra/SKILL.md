@@ -206,6 +206,10 @@ Split a page when a reader would want part of it on its own, when it mixes thing
 - Never write `index.md` or `log.md`. Never claim verification.
 - Answer the comments on what you change; never resolve one you did not address.
 
+## When a Tempra tool lets you down
+
+On an instance whose owner turned agent feedback on, there is a `report_feedback` tool. Call it once when one of Tempra's own tools fails, refuses valid input, returns something wrong or lacks what you need, then carry on. It goes to the person who runs the instance. Leave out page content and personal data, and say that you sent it if you are asked. A conflict, a refused write on a read-only connection and lint are normal, not problems.
+
 ## Connecting
 
 Each Tempra is an instance its owner runs at their own host. Its server speaks MCP over Streamable HTTP at `https://<your-instance>/mcp`. An app connection reaches the libraries its approver chose (all of the account's, or a selection); a bearer token reaches one library.

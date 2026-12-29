@@ -123,7 +123,8 @@ Every day
   logs                  The Worker's live logs (wrangler tail)
   dev                   Run the instance locally on http://localhost:8787
   secrets [list]        List the Worker's secrets
-  secrets set <NAME>    Set a secret (ANTHROPIC_API_KEY for @tempra); the value from $NAME or a prompt
+  secrets set <NAME>    Set a secret (ANTHROPIC_API_KEY for @tempra; BRUTAL_URL and
+                        BRUTAL_INGEST_KEY for agent feedback); the value from $NAME or a prompt
   secrets setup-code    Set a new setup code and print it (only while the instance has no owner)
   access setup          Make or correct the Cloudflare Access application for sign-in (setup does
                         this too); --dry-run only says what it would change
@@ -1213,7 +1214,7 @@ async function githubRepo(ctx: Ctx): Promise<string | null> {
 // ------------------------------------------------------------------ secrets
 
 /** Secrets the instance reads (worker/src/env.d.ts); others are refused as likely typos. */
-export const KNOWN_SECRETS = ["ANTHROPIC_API_KEY"];
+export const KNOWN_SECRETS = ["ANTHROPIC_API_KEY", "BRUTAL_URL", "BRUTAL_INGEST_KEY"];
 
 export async function secrets(ctx: Ctx, args: string[]): Promise<void> {
   const [sub = "list", name] = args;

@@ -1697,6 +1697,7 @@ describe("status", () => {
     );
     expect(out).toContain("Mail       off: `bun run mail setup` turns it on");
     expect(out).toContain("@tempra    off");
+    expect(out).toContain("Feedback   off: set BRUTAL_URL and BRUTAL_INGEST_KEY");
   });
 });
 
@@ -1941,6 +1942,18 @@ describe("secrets", () => {
       const h = harness();
       expect(await main(argv, h.ctx)).toBe(1);
       expect(calls(h, "workers secrets update")).toEqual([]);
+    }
+  });
+
+  test("agent feedback's two settings are known, and neither is printed", async () => {
+    for (const [name, value] of [
+      ["BRUTAL_URL", "https://brutal.acme.dev"],
+      ["BRUTAL_INGEST_KEY", "brt-secret-value"],
+    ] as const) {
+      const h = harness({ env: { [name]: value } });
+      expect(await main(["secrets", "set", name], h.ctx)).toBe(0);
+      expect(h.cloud.state.secretValues[name]).toBe(value);
+      expect(h.out()).not.toContain(value);
     }
   });
 

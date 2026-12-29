@@ -13,6 +13,7 @@ import {
   putBlob,
   withDimensions,
 } from "../client";
+import type { FeedbackTool } from "../feedback";
 import { type FetchFn, fetchBlob, selfHosts } from "../fetch-source";
 import { diagramTypeOf, previewLint, vegaErrorText } from "../format/diagrams";
 import { type FigureFact, figureLine, sizeText } from "../format/figures";
@@ -102,6 +103,11 @@ export interface McpContext {
    * is unavailable.
    */
   render?(req: RenderRequest): Promise<RenderResult>;
+  /**
+   * The tool for reporting problems with these tools (feedback.ts, TEMPRA-336). Absent where the
+   * owner set up none, and for @tempra.
+   */
+  feedback?: FeedbackTool | null;
   /** A video's frame for `transform`'s poster (TEMPRA-208); without it, posters are unavailable. */
   poster?(req: { url: string; time: number }): Promise<PosterResult>;
   /** One render against the account's per-minute cap (RENDERS_PER_MINUTE); false when over it. */
@@ -125,11 +131,12 @@ const BEYOND = "Beyond files: ";
 /**
  * Compressed workflow guidance, sent as the server's instructions (most clients never load a skill).
  * `render` is false on an instance without the render Worker (no RENDER binding, TEMPRA-245): the
- * `render` tool is not offered there, so the instructions do not send agents to it.
+ * `render` tool is not offered there, so the instructions do not send agents to it. `feedback` is
+ * the feedback tool's line, where there is one: second, because clients cut long instructions off.
  */
-export function instructions({ render }: { render: boolean }): string {
+export function instructions({ render, feedback }: { render: boolean; feedback?: string }): string {
   return `This server holds Tempra libraries: folders of markdown pages, each with YAML frontmatter, plus attachments. Every change is attributed to your actor and recorded in the library's ledger.
-
+${feedback ? `\n${feedback}\n` : ""}
 How to work:
 1. Call \`start\` first. It opens your library, or lists the libraries you can reach when there are several; then pass \`library\` (owner/slug) on every call. When the person asks for a new library, \`create_library\` makes one they own and opens it (only on a connection they allowed to). Then \`browse\` a directory before reading, follow links, and \`read\` what you need. Check a page's trust tier and staleness before relying on it.
 2. Write pages people and agents can find their way through: a \`title\` and a one-line \`description\` (indexes and search show it), absolute links like [x](/dir/x.md), footnotes [^id] keyed to \`sources[].id\` (an entry is \`id\`, \`title\` and \`resource\`: a URL or a path in this library). Shape folders and pages to the content: a long page is fine when it reads as one, and a library may say how it likes to be written in a \`guide.md\` at its root, which you read first when there is one. Other frontmatter is yours to add as a page needs it; \`tags\` let \`query\` find pages of a kind.
@@ -385,7 +392,10 @@ export function buildServer(ctx: McpContext): McpServer {
   const libArg = { library: z.string().optional().describe(LIBRARY_ARG) };
   const server = new McpServer(
     { name: SERVER_NAME, version: "0.2.0" },
-    { instructions: instructions({ render: drawing }), capabilities: { tools: {}, resources: {} } },
+    {
+      instructions: instructions({ render: drawing, feedback: ctx.feedback?.instructions }),
+      capabilities: { tools: {}, resources: {} },
+    },
   );
 
   /** The library a call names, or the only one there is. */
@@ -2199,6 +2209,9 @@ export function buildServer(ctx: McpContext): McpServer {
       );
     }
   }
+
+  // Not `guarded`, nor counted as a write: it answers normally whatever becomes of the report.
+  ctx.feedback?.register(server);
 
   // ------------------------------------------------------------------ resources
 

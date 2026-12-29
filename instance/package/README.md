@@ -26,13 +26,19 @@ prints the URL to sign in at. Inside the folder:
 | `bun run mail off`            | Stop sending mail                                                                |
 | `bun run dev`                 | Run the instance locally on http://localhost:8787                                |
 | `bun run ci`                  | Make the API token for deploy-on-push and store it as a GitHub secret            |
-| `bun run secrets set NAME`    | Set a secret, such as `ANTHROPIC_API_KEY` for @tempra                            |
+| `bun run secrets set NAME`    | Set a secret: `ANTHROPIC_API_KEY`, `BRUTAL_URL` or `BRUTAL_INGEST_KEY`           |
 | `bun run secrets setup-code`  | A new setup code, while the instance has no owner                                |
 | `bun run access setup`        | Make or correct the Cloudflare Access application (setup does this too)          |
 | `bun run destroy`             | Delete everything of the instance from the account, after you type its name      |
 
 `bun run update` applies the migrations the new version ships. Mail needs a custom domain: an
 instance on workers.dev has none to send from.
+
+**Agent feedback (optional).** Agents connected to the instance can report problems with Tempra's
+tools: an error, a refused input, a missing capability. Reports go to a
+[Brutal](https://thatsbrutal.fyi) instance of your own, once you set its address and an ingest key
+with `bun run secrets set BRUTAL_URL` and `bun run secrets set BRUTAL_INGEST_KEY`. Agents are told
+to leave out page content and personal data; tell the people you invite that it is on.
 
 The package holds a prebuilt Worker, the app's static files and the database migrations; the
 source is in the Tempra repository.

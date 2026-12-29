@@ -225,6 +225,13 @@ export async function status(ctx: Ctx, _args: string[]): Promise<void> {
         ? "on (ANTHROPIC_API_KEY is set)"
         : "off: `bun run secrets set ANTHROPIC_API_KEY` turns it on",
     );
+    const missing = ["BRUTAL_URL", "BRUTAL_INGEST_KEY"].filter((n) => !secrets?.includes(n));
+    say(
+      "Feedback",
+      missing.length === 0
+        ? "on: agents' reports about Tempra's tools go to your Brutal"
+        : `off: set ${missing.join(" and ")} with \`bun run secrets set\` to turn it on`,
+    );
   }
   const width = Math.max(...lines.map(([k]) => k.length));
   ctx.log(lines.map(([k, v]) => `${k.padEnd(width)}  ${v}`).join("\n"));

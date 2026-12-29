@@ -203,7 +203,7 @@ next time. An invitation works at once.
 | \`bun run update\`                | Move to the latest \`@tempra/instance\` and deploy it                        |
 | \`bun run logs\`                  | The Worker's live logs                                                     |
 | \`bun run mail setup\`            | Send mail from your domain: invitations, notifications                    |
-| \`bun run secrets set NAME\`      | Set a secret: \`ANTHROPIC_API_KEY\` turns on @tempra                         |
+| \`bun run secrets set NAME\`      | Set a secret: \`ANTHROPIC_API_KEY\` turns on @tempra; \`BRUTAL_URL\` and \`BRUTAL_INGEST_KEY\`, agent feedback |
 | \`bun run access setup\`          | Make or correct the Access application for sign-in (setup does it too)     |
 | \`bun run ci\`                    | Make the API token for deploy-on-push and store it as a repository secret  |
 | \`bun run dev\`                   | Run it locally on http://localhost:8787                                    |

@@ -17,3 +17,8 @@ SETUP_CODE=local-setup-code
 # (honored only with DEV_SIGNIN=1). For the real model, set ANTHROPIC_API_KEY here instead. It is
 # on whenever one of them is set, within the instance's daily cap (`bun run admin agent --usd 5`).
 AGENT_MODEL=fake
+#
+# Agent feedback (TEMPRA-336): agents get a tool to report problems with Tempra's own tools, and
+# reports go to this Brutal. Use a development project's key. Off unless both are set.
+# BRUTAL_URL=https://brutal.example.com
+# BRUTAL_INGEST_KEY=

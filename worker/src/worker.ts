@@ -190,6 +190,11 @@ export function createWorker(deps: (env: Cloudflare.Env) => Deps): {
               ...(renderDiagram && {
                 render: (req) => renderDiagram(req),
               }),
+              // For every caller, read-only ones too: it changes nothing in Tempra (TEMPRA-336).
+              feedback: d.feedback?.({
+                user: caller.by?.person ?? props.token?.id,
+                scope: caller.scope,
+              }),
               poster: (req) =>
                 d.posterFrame ? d.posterFrame(req) : Promise.resolve({ error: RENDER_UNAVAILABLE }),
               allowRender: async () =>
