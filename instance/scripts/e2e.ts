@@ -16,6 +16,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { $ } from "bun";
+import { visit } from "./visit.ts";
 
 // A token as the Worker makes and stores one (worker/src/auth.ts): only its SHA-256 is kept.
 const newTokenSecret = () =>
@@ -125,7 +126,7 @@ try {
     let good = 0;
     for (let i = 0; i < 40; i++) {
       try {
-        const r = await fetch(`${url}/healthz`);
+        const r = await visit(`${url}/healthz`);
         good = r.ok ? good + 1 : 0;
         if (good === 3) return;
         last = `status ${r.status}`;
@@ -146,7 +147,7 @@ try {
     const walk = async (): Promise<"done" | string> => {
       let at = url;
       for (let hop = 0; hop < 6; hop++) {
-        const r = await fetch(at, { redirect: "manual" });
+        const r = await visit(at, { redirect: "manual" });
         if (r.status >= 300 && r.status < 400) {
           const to = new URL(r.headers.get("location") ?? "", at);
           if (to.hostname.endsWith(".cloudflareaccess.com")) return "done";
@@ -173,7 +174,7 @@ try {
   await step("sign-in is behind Cloudflare Access", async () => {
     let last = "";
     for (let i = 0; i < 20; i++) {
-      const r = await fetch(`${url}/sign-in/access`, { redirect: "manual" });
+      const r = await visit(`${url}/sign-in/access`, { redirect: "manual" });
       const to = r.headers.get("location") ?? "";
       if (r.status === 302 && new URL(to).hostname.endsWith(".cloudflareaccess.com")) return;
       last = `${r.status} ${to}`;
@@ -183,7 +184,7 @@ try {
   });
 
   await step("MCP refuses a call without a token", async () => {
-    const r = await fetch(`${url}/mcp`, {
+    const r = await visit(`${url}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -230,19 +231,19 @@ try {
     const auth = { Authorization: `Bearer ${secret}` };
     const page =
       "---\ntitle: Hello\ndescription: Written by the end-to-end test.\n---\n\nIt works.\n";
-    const put = await fetch(`${base}/files/hello.md`, {
+    const put = await visit(`${base}/files/hello.md`, {
       method: "PUT",
       headers: { ...auth, "Content-Type": "text/markdown" },
       body: page,
     });
     expect(put.ok, `PUT hello.md gave ${put.status}: ${(await put.text()).slice(0, 400)}`);
-    const got = await fetch(`${base}/files/hello.md`, { headers: auth });
+    const got = await visit(`${base}/files/hello.md`, { headers: auth });
     const text = await got.text();
     expect(
       got.ok && text.includes("It works."),
       `GET hello.md gave ${got.status}: ${text.slice(0, 400)}`,
     );
-    const stranger = await fetch(`${base}/files/hello.md`);
+    const stranger = await visit(`${base}/files/hello.md`);
     expect(
       stranger.status === 401 || stranger.status === 404,
       `without a token the page gave ${stranger.status}`,
@@ -250,7 +251,7 @@ try {
   });
 
   await step("MCP lists its tools for the token", async () => {
-    const r = await fetch(`${url}/mcp`, {
+    const r = await visit(`${url}/mcp`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${secret}`,
@@ -267,7 +268,7 @@ try {
     const { ok, out } = await tempra("setup", "--email", email);
     expect(ok, `the second setup failed:\n${out}`);
     expect(out.includes(`Open ${url}`), `the second setup did not end at ${url}:\n${out}`);
-    const r = await fetch(`${url}/healthz`);
+    const r = await visit(`${url}/healthz`);
     expect(r.ok, `after the second setup /healthz gave ${r.status}`);
   });
 
