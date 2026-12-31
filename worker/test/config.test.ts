@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import config, { deploymentFor, previewDeployment } from "../cloudflare.config";
+import config, { deployment } from "../cloudflare.config";
 import {
   defineTempra,
   defineTempraInstance,
@@ -13,257 +13,110 @@ import {
 } from "../config";
 import renderConfig from "../render/cloudflare.config";
 
-/** The rate-limit bindings one deployment gets from cloudflare.config.ts. */
-async function counters(mode: string) {
-  const worker = (await (
+type Binding = {
+  type?: string;
+  name?: string;
+  id?: string;
+  namespace?: string;
+  value?: string;
+  worker?: string;
+  exportName?: string;
+};
+type Built = {
+  name: string;
+  domains: string[];
+  workersDev: boolean;
+  previewUrls: boolean;
+  triggers: { type: string; name?: string; maxBatchSize?: number; maxRetries?: number }[];
+  exports: Record<string, unknown>;
+  env: Record<string, Binding>;
+};
+
+/** This repository's Worker as cf builds it, for a `--mode` (none for `cf dev`, types, dry runs). */
+async function local(mode?: string): Promise<Built> {
+  return (await (
     await config({ isPreview: false, mode } as never)
-  ).worker) as {
-    env: Record<string, { name?: string; namespace?: string }>;
-  };
-  return {
-    write: worker.env.WRITE_LIMITER?.namespace,
-    request: worker.env.REQUEST_LIMITER?.namespace,
-    session: worker.env.SESSION_LIMITER?.namespace,
-  };
+  ).worker) as unknown as Built;
 }
 
-// TEMPRA-76: staging shared production's limiter namespaces.
-describe("each deployment rate-limits on its own", () => {
-  test("production is unchanged", async () => {
-    expect(await counters("production")).toEqual({
-      write: "1001",
-      request: "1002",
-      session: "1003",
-    });
-  });
-
-  test("staging and previews share nothing with production or each other", async () => {
-    const all = [
-      await counters("production"),
-      await counters("staging"),
-      // The preview mode reads its ids from the environment; the deployment itself is the same.
-      (({ limiters }) => ({
-        write: limiters?.write,
-        request: limiters?.request,
-        session: limiters?.session,
-      }))(previewDeployment("7")),
-    ];
-    for (const key of ["write", "request", "session"] as const) {
-      const values = all.map((c) => c[key]);
-      expect(new Set(values).size).toBe(values.length);
-    }
-    // No namespace is used twice anywhere, within a deployment or across them.
-    const namespaces = all.flatMap((c) => [c.write, c.request, c.session]);
-    expect(namespaces.every(Boolean)).toBe(true);
-    expect(new Set(namespaces).size).toBe(namespaces.length);
-  });
-});
-
-// TEMPRA-81: the blob sweep's queue, sent to and consumed by the same Worker, one per deployment.
-describe("each deployment has its own sweep queue", () => {
-  async function sweepQueue(mode: string) {
-    const worker = (await (
-      await config({ isPreview: false, mode } as never)
-    ).worker) as {
-      env: Record<string, { name?: string }>;
-      triggers: { type: string; name?: string }[];
-    };
-    return {
-      producer: worker.env.SWEEP_QUEUE?.name,
-      consumer: worker.triggers.find((t) => t.type === "queue")?.name,
-    };
-  }
-
-  test("production, staging and previews", async () => {
-    expect(await sweepQueue("production")).toEqual({
-      producer: "tempra-sweep",
-      consumer: "tempra-sweep",
-    });
-    expect(await sweepQueue("staging")).toEqual({
-      producer: "tempra-sweep-staging",
-      consumer: "tempra-sweep-staging",
-    });
-    expect(previewDeployment("7").queue).toBe("tempra-sweep-pr-7");
-  });
-});
-
-// TEMPRA-222: the managed agent's queue, beside the sweep's, one per deployment.
-describe("each deployment has its own agent queue", () => {
-  async function agentQueue(mode: string) {
-    const worker = (await (
-      await config({ isPreview: false, mode } as never)
-    ).worker) as {
-      env: Record<string, { name?: string }>;
-      triggers: { type: string; name?: string; maxBatchSize?: number; maxRetries?: number }[];
-    };
-    const consumer = worker.triggers.find(
-      (t) => t.type === "queue" && t.name === worker.env.AGENT_QUEUE?.name,
-    );
-    return {
-      producer: worker.env.AGENT_QUEUE?.name,
-      consumer: consumer?.name,
-      batch: consumer?.maxBatchSize,
-      retries: consumer?.maxRetries,
-    };
-  }
-
-  test("production, staging and previews", async () => {
-    expect(await agentQueue("production")).toEqual({
-      producer: "tempra-agent",
-      consumer: "tempra-agent",
-      batch: 1,
-      retries: 1,
-    });
-    expect((await agentQueue("staging")).producer).toBe("tempra-agent-staging");
-    expect((await agentQueue("staging")).consumer).toBe("tempra-agent-staging");
-    expect(previewDeployment("7").agentQueue).toBe("tempra-agent-pr-7");
-  });
-});
-
-// TEMPRA-165: each deployment has its own diagram render Worker, bound as RENDER, on its own bucket.
-describe("each deployment has its own render Worker", () => {
-  type Binding = { type?: string; worker?: string; exportName?: string; name?: string };
-  async function workers(mode: string | undefined) {
-    const main = (await (
-      await config({ isPreview: false, mode } as never)
-    ).worker) as {
-      name: string;
-      env: Record<string, Binding>;
-    };
-    const render = (await (
-      await renderConfig({ isPreview: false, mode } as never)
-    ).worker) as {
-      name: string;
-      domains?: string[];
-      workersDev?: boolean;
-      exports: Record<string, unknown>;
-      env: Record<string, Binding>;
-    };
-    return { main, render };
-  }
-
-  test("production and staging: names, the binding and the bucket", async () => {
-    for (const [mode, name] of [
-      ["production", "tempra-render"],
-      ["staging", "tempra-render-staging"],
-    ] as const) {
-      const { main, render } = await workers(mode);
-      expect(render.name).toBe(name);
-      expect(main.env.RENDER).toMatchObject({ worker: name, exportName: "Renderer" });
-      // The render Worker caches in its deployment's own bucket, under renders/.
-      expect(render.env.BLOBS?.name).toBe(main.env.BLOBS?.name as string);
-      expect(render.env.BROWSER?.type).toBe("browser");
-      expect(Object.keys(render.exports)).toEqual(["Renderer"]);
-      // Reached only through the binding.
-      expect(render.domains).toEqual([]);
-      expect(render.workersDev).toBe(false);
-    }
-    expect(deploymentFor("production").render).toBe("tempra-render");
-    expect(previewDeployment("7").render).toBe("tempra-render-pr-7");
-  });
-
-  test("no mode (cf dev, types, dry runs): no RENDER binding, so renders are unavailable", async () => {
-    const { main, render } = await workers(undefined);
-    expect(main.env.RENDER).toBeUndefined();
-    expect(render.name).toBe("tempra-render");
-  });
-
-  test("a preview's render Worker is named by TEMPRA_PR, on the preview's bucket", async () => {
-    const before = process.env.TEMPRA_PR;
-    process.env.TEMPRA_PR = "42";
-    try {
-      // The render Worker needs no D1 or KV ids, so it resolves before they exist.
-      const render = (await (
-        await renderConfig({ isPreview: false, mode: "preview" } as never)
-      ).worker) as { name: string; env: Record<string, Binding> };
-      expect(render.name).toBe("tempra-render-pr-42");
-      expect(render.env.BLOBS?.name).toBe("tempra-blobs-pr-42");
-    } finally {
-      if (before === undefined) Reflect.deleteProperty(process.env, "TEMPRA_PR");
-      else process.env.TEMPRA_PR = before;
-    }
-  });
-});
-
-// TEMPRA-276 (tempra-dev decisions/the-app-at-tempra-dev.md): the app at the apex, app.tempra.dev
-// an alias, www a redirect. Built from the config alone, so a
-// fresh account gets the same hosts from a deploy.
-describe("hosts and the landing page", () => {
-  async function worker(mode?: string) {
-    return (await (
-      await config({ isPreview: false, mode } as never)
-    ).worker) as {
-      domains: string[];
-      env: Record<string, unknown>;
-    };
-  }
-
-  test("production serves tempra.dev, keeps app.tempra.dev, redirects www", async () => {
-    const w = await worker("production");
-    expect(w.domains).toEqual(["tempra.dev", "app.tempra.dev", "www.tempra.dev"]);
-    expect(w.env.APP_ORIGIN).toMatchObject({ value: "https://tempra.dev" });
-    expect(w.env.ALIAS_HOSTS).toMatchObject({ value: "app.tempra.dev" });
-    expect(w.env.REDIRECT_HOSTS).toMatchObject({ value: "www.tempra.dev" });
-  });
-
-  test("staging and previews have one host each", async () => {
-    const w = await worker("staging");
-    expect(w.domains).toEqual(["staging.tempra.dev"]);
-    expect(previewDeployment("7")).toMatchObject({ host: "pr-7.tempra.dev" });
-    expect(previewDeployment("7").aliases).toBeUndefined();
-  });
-
-  test("local dev attaches no host", async () => {
-    const w = await worker();
+// TEMPRA-329: the hosted deployments (production, staging and per-PR previews on tempra.dev) were
+// deleted on 2026-12-14, so this repository's config is local dev, type generation and dry runs
+// only. An instance deploys from its own repository (defineTempraInstance, below).
+describe("this repository's config is local dev only", () => {
+  test("one Worker, no host, no workers.dev, the origin localhost", async () => {
+    const w = await local();
+    expect(w.name).toBe("tempra");
     expect(w.domains).toEqual([]);
+    expect(w.workersDev).toBe(false);
+    expect(w.previewUrls).toBe(false);
+    expect(w.env.APP_ORIGIN?.value).toBe("http://localhost:8787");
+    expect(w.env.ALIAS_HOSTS?.value).toBe("");
+    expect(w.env.REDIRECT_HOSTS?.value).toBe("");
   });
-});
 
-// TEMPRA-243: the operator's three deployments are `defineTempra` over three sets of settings, and
-// their config is exactly what cloudflare.config.ts made before instances. test/data/cloudflare-
-// config.json is that config, recorded from the file as it was (no mode, production, staging and
-// PR 7's preview, the main Worker and render/'s).
-describe("the operator's deployments are unchanged by defineTempra", () => {
-  test("every mode's config matches the recording", async () => {
-    const saved = Object.fromEntries(
-      ["TEMPRA_PR", "TEMPRA_PREVIEW_D1_ID", "TEMPRA_PREVIEW_KV_ID"].map((k) => [k, process.env[k]]),
-    );
-    Object.assign(process.env, {
-      TEMPRA_PR: "7",
-      TEMPRA_PREVIEW_D1_ID: "d1-id",
-      TEMPRA_PREVIEW_KV_ID: "kv-id",
-    });
-    try {
-      const want = JSON.parse(
-        await Bun.file(new URL("./data/cloudflare-config.json", import.meta.url)).text(),
-      );
-      const have: Record<string, unknown> = {};
-      for (const mode of [undefined, "production", "staging", "preview"]) {
-        have[`main:${mode}`] = await config({ isPreview: false, mode } as never);
-        have[`render:${mode}`] = await renderConfig({ isPreview: false, mode } as never);
-      }
-      expect(JSON.parse(JSON.stringify(have))).toEqual(want);
-    } finally {
-      for (const [k, v] of Object.entries(saved)) {
-        if (v === undefined) Reflect.deleteProperty(process.env, k);
-        else process.env[k] = v;
-      }
+  test("there are no modes: any --mode gives the same Worker", async () => {
+    const none = JSON.stringify(await local());
+    for (const mode of ["production", "staging", "preview", "local"]) {
+      expect(JSON.stringify(await local(mode))).toBe(none);
     }
   });
 
-  test("a preview without its ids is refused, not bound by name", async () => {
-    const before = { d1: process.env.TEMPRA_PREVIEW_D1_ID, pr: process.env.TEMPRA_PR };
-    Reflect.deleteProperty(process.env, "TEMPRA_PREVIEW_D1_ID");
-    process.env.TEMPRA_PR = "7";
-    try {
-      expect(() => config({ isPreview: false, mode: "preview" } as never)).toThrow(
-        /ids are not set/,
-      );
-    } finally {
-      if (before.d1 !== undefined) process.env.TEMPRA_PREVIEW_D1_ID = before.d1;
-      if (before.pr === undefined) Reflect.deleteProperty(process.env, "TEMPRA_PR");
-      else process.env.TEMPRA_PR = before.pr;
+  test("it names no hosted deployment, host or resource", async () => {
+    const text = JSON.stringify([await local(), await (await renderConfig()).worker]);
+    expect(text).not.toContain("tempra.dev");
+    expect(text).not.toMatch(/-staging|-pr-|staging\.|pr-[0-9]/);
+    // The hosted deployments' D1 and KV, kept as a fallback until deleted (TEMPRA-335): a
+    // `--remote` script against this config must never reach them.
+    expect(text).not.toContain("60dcce9c-4a20-44db-8d49-1ee040225c4d");
+    expect(text).not.toContain("d66e1ceb-591e-419d-ba51-9cc32b87f658");
+    expect(text).not.toContain("9e57232de5b940e4b2319f31da509f42");
+    expect(text).not.toContain("b63bffc9b65743a99783013effb89324");
+    // Nor their hand-picked rate-limit namespaces (1001 to 3003).
+    const w = await local();
+    for (const key of ["WRITE_LIMITER", "REQUEST_LIMITER", "SESSION_LIMITER"]) {
+      expect(Number(w.env[key]?.namespace)).toBeGreaterThanOrEqual(10_000_000);
     }
+    expect(deployment.limiters).toEqual(limiterNamespaces("tempra"));
+  });
+
+  test("D1 and KV are bound by id, so local D1 commands (scripts/cf.ts) know the database", async () => {
+    const w = await local();
+    expect(w.env.DB).toMatchObject({ type: "d1", name: "tempra-accounts" });
+    expect(w.env.DB?.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(w.env.OAUTH_KV?.id).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  // TEMPRA-81, TEMPRA-222, TEMPRA-89: the three queues, sent to and consumed by the same Worker.
+  test("the sweep, agent and mail queues are produced and consumed by the Worker", async () => {
+    const w = await local();
+    const consumer = (name?: string) =>
+      w.triggers.find((t) => t.type === "queue" && t.name === name);
+    expect(w.env.SWEEP_QUEUE?.name).toBe("tempra-sweep");
+    expect(consumer("tempra-sweep")).toBeDefined();
+    expect(w.env.AGENT_QUEUE?.name).toBe("tempra-agent");
+    expect(consumer("tempra-agent")).toMatchObject({ maxBatchSize: 1, maxRetries: 1 });
+    expect(w.env.MAIL_QUEUE?.name).toBe("tempra-mail");
+    expect(consumer("tempra-mail")).toBeDefined();
+    expect(w.env.EMAIL?.type).toBeDefined();
+  });
+
+  test("signs in by email", async () => {
+    const w = await local();
+    expect(w.env.SIGNIN?.value).toBe("email");
+    expect(w.env.ACCESS_TEAM?.value).toBe("");
+  });
+
+  // TEMPRA-165: the diagram render Worker, built here only to check it (CI's standalone build).
+  test("no RENDER locally; the render Worker builds, on the same bucket, reached by binding only", async () => {
+    const w = await local();
+    expect(w.env.RENDER).toBeUndefined();
+    const render = (await (await renderConfig()).worker) as unknown as Built;
+    expect(render.name).toBe("tempra-render");
+    expect(render.env.BLOBS?.name).toBe(w.env.BLOBS?.name as string);
+    expect(render.env.BROWSER?.type).toBe("browser");
+    expect(Object.keys(render.exports)).toEqual(["Renderer"]);
+    expect(render.domains).toEqual([]);
+    expect(render.workersDev).toBe(false);
   });
 });
 
@@ -496,15 +349,6 @@ describe("sign-in through Cloudflare Access, from settings", () => {
     }
   });
 
-  test("the operator's deployments sign in by email", async () => {
-    for (const mode of [undefined, "production", "staging"]) {
-      const w = (await (await config({ isPreview: false, mode } as never)).worker) as { env: Env };
-      expect(w.env.SIGNIN?.value).toBe("email");
-      expect(w.env.ACCESS_TEAM?.value).toBe("");
-    }
-    expect(previewDeployment("7").signin).toBe("email");
-  });
-
   test("the file's access, and TEMPRA_ACCESS_* over it field by field", () => {
     const dir = dirWith({
       worker: "acme-docs",
@@ -546,7 +390,7 @@ function dirWith(file: object | null): string {
 
 // TEMPRA-243: rate-limit namespaces are account-wide, so instances on one account must not share.
 describe("rate-limit namespaces from the Worker's name", () => {
-  test("deterministic, three apart from the operator's, and different per name", () => {
+  test("deterministic, clear of the retired hosted ids, and different per name", () => {
     expect(limiterNamespaces("acme-docs")).toEqual(limiterNamespaces("acme-docs"));
     const names = ["tempra", "acme-docs", "acme-docs-2", "notes", "team-wiki", "a", "b"];
     const all = names.flatMap((n) => Object.values(limiterNamespaces(n)));
@@ -561,15 +405,5 @@ describe("rate-limit namespaces from the Worker's name", () => {
     expect([Number(ns.request) - Number(ns.write), Number(ns.session) - Number(ns.write)]).toEqual([
       1, 2,
     ]);
-  });
-
-  test("the operator's hand-picked namespaces stay as they were", () => {
-    expect(deploymentFor("production").limiters).toEqual({
-      write: "1001",
-      request: "1002",
-      session: "1003",
-    });
-    expect(deploymentFor("staging").limiters.write).toBe("2001");
-    expect(previewDeployment("7").limiters.write).toBe("3001");
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import config, { previewDeployment } from "../cloudflare.config";
+import config from "../cloudflare.config";
 import {
   backoffSeconds,
   CLAIM_STALE_MS,
@@ -299,8 +299,8 @@ describe("producers queue their mail with a dedupe key", () => {
   });
 });
 
-describe("each deployment has its own mail queue", () => {
-  async function mailQueue(mode: string) {
+describe("the mail queue", () => {
+  async function mailQueue(mode: string | undefined) {
     const worker = (await (
       await config({ isPreview: false, mode } as never)
     ).worker) as {
@@ -324,14 +324,12 @@ describe("each deployment has its own mail queue", () => {
     };
   }
 
-  test("production, staging and previews", async () => {
-    expect(await mailQueue("production")).toEqual({
+  test("produced and consumed by the Worker, with retries and two consumers at most", async () => {
+    expect(await mailQueue(undefined)).toEqual({
       producer: "tempra-mail",
       consumer: "tempra-mail",
       retries: MAIL_ATTEMPTS - 1,
       concurrency: 2,
     });
-    expect((await mailQueue("staging")).consumer).toBe("tempra-mail-staging");
-    expect(previewDeployment("7").mailQueue).toBe("tempra-mail-pr-7");
   });
 });

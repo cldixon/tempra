@@ -4,7 +4,6 @@
   "type": "module",
   "scripts": {
     "dev": "cf dev",
-    "deploy": "bun scripts/deploy.ts",
     "types": "cf workers types",
     "typecheck": "cf workers types -q && tsc --noEmit && tsc --noEmit -p test",
     "test": "bun test",

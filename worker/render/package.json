@@ -2,7 +2,7 @@
   "name": "@tempra/render",
   "private": true,
   "type": "module",
-  "description": "The diagram render Worker, tempra-render (TEMPRA-165): Pele to SVG, Browser Rendering to PNG. Deployed by worker/scripts/deploy.ts before the main Worker.",
+  "description": "The diagram render Worker, tempra-render (TEMPRA-165): Pele to SVG, Browser Rendering to PNG. Built and checked here; an instance's render Worker is TEMPRA-324.",
   "scripts": {
     "typecheck": "cf workers types -q && tsc --noEmit"
   },

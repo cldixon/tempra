@@ -1,13 +1,16 @@
 /**
- * `bun run logs`: recent events for the deployed Worker from Workers Observability, through
+ * `bun run logs --worker <name>`: recent events for a deployed Worker from Workers Observability, through
  * `cf observability telemetry query`. One line per event, newest first: time, outcome, status,
  * and the request or Durable Object call. For a live stream, `cf` has no tail yet; run
  * `bunx wrangler tail <worker>` instead.
  *
- *   bun run logs [--minutes 30] [--limit 50] [--errors] [--worker <name>] [--json]
+ *   bun run logs --worker <name> [--minutes 30] [--limit 50] [--errors] [--json]
+ *
+ * This repository deploys nothing (cloudflare.config.ts is local dev only), so the Worker is named;
+ * an instance's own repo has `bun run logs` from its tempra CLI.
  */
 import { parseArgs } from "node:util";
-import { cf, WORKER_NAME } from "./cf";
+import { cf } from "./cf";
 
 const { values } = parseArgs({
   options: {
@@ -18,6 +21,12 @@ const { values } = parseArgs({
     json: { type: "boolean" },
   },
 });
+if (!values.worker) {
+  console.error(
+    "Usage: bun run logs --worker <name> [--minutes 30] [--limit 50] [--errors] [--json]",
+  );
+  process.exit(2);
+}
 const to = Date.now();
 const from = to - Number(values.minutes ?? 30) * 60_000;
 const filters: { key: string; operation: string; type: string; value: string }[] = [
@@ -25,7 +34,7 @@ const filters: { key: string; operation: string; type: string; value: string }[]
     key: "$metadata.service",
     operation: "eq",
     type: "string",
-    value: values.worker ?? WORKER_NAME,
+    value: values.worker,
   },
 ];
 if (values.errors)
