@@ -108,7 +108,7 @@ describe("@tempra/instance", () => {
     const owner = join(tmp, "owner");
     writeFileSync(
       join(owner, "tempra.config.json"),
-      JSON.stringify({ worker: "acme-docs", domain: "docs.acme.dev", signin: "email" }),
+      JSON.stringify({ worker: "acme-docs", domain: "docs.acme.dev" }),
     );
     writeFileSync(
       join(owner, "probe.ts"),

@@ -20,12 +20,11 @@
     limitValue,
     loadInstance,
     mailOn,
-    SIGNIN_WORDS,
   } from "./instance";
 
   /**
    * The instance's settings (TEMPRA-323; tempra-dev service/instances.md, Owner settings), for
-   * its owner alone: People (accounts, invitations, who may create libraries), Instance (sign-in,
+   * its owner alone: People (accounts, invitations, who may create libraries), Instance (@tempra,
    * the optional parts), Limits (@tempra's daily cap, libraries and tokens per person, storage
    * per library) and Activity.
    */
@@ -58,7 +57,7 @@
       done(invitedWords(r.email, r.outcome));
     });
   }
-  /** A new sign-in link for someone with no passkey on their device (TEMPRA-327). */
+  /** A new sign-in link for someone whose sign-in email does not arrive (TEMPRA-327). */
   const newLink = (handle: string) =>
     action.run(async () => {
       const r = await post<{ link: string }>(
@@ -218,8 +217,8 @@
       is off until you turn it on.
     </p>
     <p class="small muted">
-      Each invitation gives you a link to send{mailOn(d.parts) ? ", and mails it too" : ""}. Someone
-      with no passkey on a device can sign in again with a new link: Sign-in link, beside their name.
+      Each invitation gives you a link to send{mailOn(d.parts) ? ", and mails it too" : ""}. If
+      someone's sign-in email does not arrive, make them a new link: Sign-in link, beside their name.
     </p>
     {#if d.people.invited.length > 0}
       <h3>Invited</h3>
@@ -234,7 +233,6 @@
     {/if}
 
     <h2 id="instance">Instance</h2>
-    <p>Sign-in: {SIGNIN_WORDS[d.instance.signin]}</p>
     <p>
       @tempra: {d.instance.agent.on ? "on" : "off, no Anthropic API key is set"}
     </p>

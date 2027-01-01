@@ -1,13 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { ACCESS_PATH } from "../src/access-signin";
-import { AUD, claims, signer, TEAM } from "./access-jwt";
 import { ORIGIN, setup } from "./harness";
 
 /**
  * What a stranger can learn of a private instance (tempra-dev `service/accounts.md`, What a
  * stranger sees): one sign-in page that says it is a private Tempra instance, by invitation from
  * its owner, and nothing of who that owner is, who else is here or what they keep. Every response
- * a signed-out visitor can get is walked here, in both sign-in modes, and none may carry the
+ * a signed-out visitor can get is walked here, and none may carry the
  * owner's email, handle or name, a member's, or a library's slug or title, in its body or headers.
  * Where a path names a library, the answer must be the same as for a library that does not exist.
  */
@@ -86,7 +84,6 @@ const PLAIN: [string, RequestInit][] = [
   ["/sign-in", { headers: HTML }],
   ["/sign-in?next=%2Fagents", { headers: HTML }],
   ["/sign-in/link?t=bogus", { headers: HTML }],
-  ["/sign-in/access", { headers: HTML }],
   ["/claim", { headers: HTML }],
   ["/welcome", { headers: HTML }],
   ["/agents", { headers: HTML }],
@@ -179,24 +176,6 @@ describe("a signed-out stranger learns nothing of a private instance", () => {
   test("email sign-in: every page, error and endpoint", async () => {
     const s = await instance();
     await walk(s, "email");
-  });
-
-  test("access sign-in: every page, error and endpoint", async () => {
-    const s = await instance({ SIGNIN: "access", ACCESS_TEAM: TEAM, ACCESS_AUD: AUD });
-    const k = await signer();
-    s.deps.accessKeys = async () => [k.jwk];
-    await walk(s, "access");
-    // A stranger who proves an email with Access's PIN is told only that it has no invitation.
-    const r = await s.anon.request(ACCESS_PATH, {
-      headers: {
-        "Cf-Access-Jwt-Assertion": await k.sign(claims(Date.now(), { email: "eve@x.example" })),
-      },
-      redirect: "manual",
-    });
-    const text = await dump(r);
-    expect(r.status).toBe(403);
-    expect(text).toContain("eve@x.example has no invitation to this private Tempra instance.");
-    expectNothingOf("access: a stranger's refusal", text);
   });
 
   test("the sign-in page says what this is and nothing more", async () => {

@@ -1,23 +1,14 @@
-/** How people sign in: Cloudflare Access at one path, or links mailed by the instance. */
-export type Signin = "access" | "email";
-
-/** The Cloudflare Access application `tempra access setup` makes: its team domain and audience tag. */
-export interface AccessSettings {
-  team: string;
-  aud: string;
-}
-
 /** An instance's settings, as tempra.config.json holds them. */
 export interface TempraFile {
   /** The Worker's name; also names the instance's database, bucket and queues. */
   worker: string;
   /** The id of the Cloudflare account it is in; `tempra setup` and `tempra ci` write it. */
   account?: string;
-  /** A custom domain on a zone in the same account; without one, workers.dev serves the instance. */
+  /** The instance's domain, on a zone in the same account. */
   domain?: string | null;
   title?: string;
-  signin?: Signin;
-  access?: AccessSettings;
+  /** The address sign-in links and other mail come from; `tempra setup` writes it. */
+  mail?: { from: string };
   /** The diagram render Worker; not part of an instance yet, so false. */
   render?: boolean;
 }

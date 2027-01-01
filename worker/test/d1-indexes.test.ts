@@ -40,6 +40,8 @@ describe("D1 indexes (TEMPRA-78)", () => {
         UNION SELECT rowid FROM tokens WHERE created_by = ?1) ORDER BY t.rowid DESC`,
     "sign-in rate limit": `SELECT (SELECT COUNT(*) FROM sign_in_links
       WHERE email = ?1 AND created > ?2 AND purpose <> 'invitation') AS by_email,
+      (SELECT COUNT(*) FROM sign_in_links WHERE email = ?1 AND created > ?2
+        AND purpose <> 'invitation' AND COALESCE(ip, '') = ?3) AS by_both,
       (SELECT COUNT(*) FROM sign_in_links WHERE ip = ?3 AND created > ?2) AS by_ip`,
     "sign-in code": `UPDATE sign_in_links SET used = ?1 WHERE email = ?2 AND purpose = 'sign-in'
       AND used IS NULL AND expires > ?1 AND code_hash IS NOT NULL AND tries < ?3 AND code_hash = ?4`,

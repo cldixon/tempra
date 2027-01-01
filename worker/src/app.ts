@@ -1,7 +1,5 @@
 import { type Doc, parseMarkdown } from "@tempra/editor/doc";
 import { type Context, Hono } from "hono";
-import type { KeySource } from "./access"; // TEMPRA-246
-import { registerAccessSignIn, signinMode } from "./access-signin"; // TEMPRA-246
 import { registerAccountApi } from "./account-api";
 import {
   type Accounts,
@@ -47,8 +45,6 @@ import { messagePage, wantsPage } from "./oauth/pages";
 import { type GrantProps, registerAppRoutes } from "./oauth/routes";
 import { withCostHeader, withCosts } from "./op-costs";
 import { fromThisSite } from "./origin";
-import { registerPasskeySignIn } from "./passkey-signin";
-import type { Passkeys } from "./passkeys";
 import {
   type Admission,
   admit,
@@ -102,10 +98,6 @@ export interface Deps extends RateLimitDeps {
   accounts: Accounts;
   /** Magic links and browser sessions (v2 spec: Accounts and sign-in). */
   sessions: Sessions;
-  /** Accounts' passkeys and the challenges handed out for them (TEMPRA-327, passkeys.ts). */
-  passkeys: Passkeys;
-  /** TEMPRA-246: Access's signing keys; the team's, fetched and cached, unless set (tests). */
-  accessKeys?: KeySource;
   /**
    * The isolate's auth cache (authcache.ts, TEMPRA-84), which `sessions`, `authenticate` and
    * `accounts` share in a deployment; absent, every request asks D1.
@@ -1369,12 +1361,11 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   const storageDefault = (c: C) =>
     defaultStorageMb((c.env as { LIBRARY_STORAGE_MB?: string }).LIBRARY_STORAGE_MB);
 
-  // The instance as its settings page shows it: sign-in, @tempra and the limits.
+  // The instance as its settings page shows it: @tempra and the limits.
   app.get("/api/v1/instance", async (c) => {
     const { d } = await instanceOwner(c);
     const instance = await d.accounts.instance();
     return c.json({
-      signin: signinMode(c.env),
       agent: { on: Boolean(d.managed), daily_usd: instance.agentDailyUsd },
       limits: limitsView(instance.limits, storageDefault(c)),
     });
@@ -1463,7 +1454,7 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
   });
 
   // A new single-use sign-in link for someone with an account (TEMPRA-327): how the owner lets
-  // back in a person who has no passkey on their device. It signs them in, then offers a passkey.
+  // back in a person whose sign-in email does not arrive.
   app.post("/api/v1/instance/people/:handle/link", async (c) => {
     const { d } = await instanceOwner(c);
     const person = await d.accounts.findAccount({ handle: c.req.param("handle") });
@@ -1853,9 +1844,6 @@ export function createApp(deps: (env: Cloudflare.Env) => Deps) {
 
   // /mcp itself is served by the OAuth provider (worker.ts), which checks tokens first.
   registerClaimRoutes(app, deps);
-  // TEMPRA-246: Access sign-in, before email sign-in, whose pages it takes over in access mode.
-  registerAccessSignIn(app, deps);
-  registerPasskeySignIn(app, deps); // TEMPRA-327
   registerSignInRoutes(app, deps);
   registerAppRoutes(app, deps);
   registerUiRoutes(app, deps, { open: openUploadGrant, receive: receiveUpload });

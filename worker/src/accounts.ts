@@ -1288,6 +1288,7 @@ export function d1Accounts(db: D1Database): Accounts {
       await db.batch([
         db.prepare("DELETE FROM sessions WHERE user = ?").bind(user.id),
         db.prepare("DELETE FROM sign_in_links WHERE email = ?").bind(user.email),
+        // Passkeys are no longer a way in; rows from when they were go with the account.
         db.prepare("DELETE FROM passkeys WHERE user = ?").bind(user.id),
         db.prepare("DELETE FROM passkey_challenges WHERE user = ?").bind(user.id),
         // Tokens left now are on others' libraries (theirs went with their libraries): a token

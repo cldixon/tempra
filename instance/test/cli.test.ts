@@ -20,7 +20,6 @@ import {
   main,
   migrationsSummary,
   newSetupCode,
-  subdomainFromUrl,
   takeFlags,
   tokenUrl,
   zoneCandidates,
@@ -59,17 +58,12 @@ interface Account {
   zones?: { name: string; status?: string }[];
   /** R2's answer to listing buckets: an Error when R2 is off. */
   r2?: Error | null;
-  /** The Zero Trust team domain; null: no organization. An Error: refused. */
-  team?: string | null | Error;
-  idps?: Record<string, unknown>[];
-  policies?: Record<string, unknown>[];
-  apps?: Record<string, unknown>[];
+  /** The account's subscriptions, as rate plan ids (Workers Paid by default); an Error: refused. */
+  plans?: string[] | Error;
   /** A D1 database for the instance that already exists, migrated. */
   existingDb?: boolean;
   secrets?: string[];
   queues?: string[];
-  /** Fail creating an Access application (not for want of permission) this many times. */
-  appCreateFailures?: number;
   /**
    * Other Workers in the account, as `cf workers list` answers (each with its workers.dev URL);
    * `version` is its live version as `cf workers versions get` answers, bindings included.
@@ -85,9 +79,10 @@ interface Account {
   dns?: { name: string; type: string; content: string }[];
   /** Workers' Custom Domains, as GET /workers/domains answers (with an API token). */
   domains?: { hostname: string; service: string }[];
-  /** Zero Trust organization creation refused (not the name, not permission). */
-  orgCreateRefused?: boolean;
-  /** Email Sending: the sending domains each zone has, and whether their DNS is ready. */
+  /**
+   * Email Sending: the sending domains each zone has, and whether their DNS is ready. By default
+   * the one the default settings name, in place.
+   */
   sending?: { name: string; zone: string; ready?: boolean }[];
   /** Refuse onboarding a sending domain. */
   sendingCreateRefused?: boolean;
@@ -116,7 +111,9 @@ function fakeCloudflare(a: Account = {}) {
       deployed_on?: string;
       version?: Record<string, unknown>;
     }[],
-    sending: [...(a.sending ?? [])].map((x, i) => ({ id: `snd-${i}`, ...x })) as {
+    sending: [
+      ...(a.sending ?? [{ name: "mail.docs.acme.dev", zone: "acme.dev", ready: true }]),
+    ].map((x, i) => ({ id: `snd-${i}`, ...x })) as {
       id: string;
       name: string;
       zone: string;
@@ -136,12 +133,7 @@ function fakeCloudflare(a: Account = {}) {
     secretValues: {} as Record<string, string>,
     /** The permission bits of the file each secret's value came in. */
     secretModes: {} as Record<string, number>,
-    team: a.team === undefined ? "acme.cloudflareaccess.com" : a.team,
-    idps: [...(a.idps ?? [{ id: "otp", type: "onetimepin" }])],
-    policies: [...(a.policies ?? [])],
-    apps: [...(a.apps ?? [])],
     secrets: [...(a.secrets ?? [])],
-    appCreateFailures: a.appCreateFailures ?? 0,
   };
   if (a.existingDb) {
     state.db = migratedDb();
@@ -156,14 +148,8 @@ function fakeCloudflare(a: Account = {}) {
   }
   /** What changed, as "verb thing", in order (with `deploy` entries pushed by the harness). */
   const events: string[] = [];
-  const bodies: Record<string, unknown>[] = [];
-  let n = 0;
-  const body = (args: string[]) => {
-    const i = args.indexOf("--body");
-    const b = i === -1 ? {} : (JSON.parse(args[i + 1] ?? "{}") as Record<string, unknown>);
-    bodies.push(b);
-    return b;
-  };
+  const body = (args: string[]) =>
+    JSON.parse(args[args.indexOf("--body") + 1] ?? "{}") as Record<string, unknown>;
   const whoami =
     a.whoami === null
       ? { authenticated: false }
@@ -178,6 +164,10 @@ function fakeCloudflare(a: Account = {}) {
     const j = args.join(" ");
     const on = (prefix: string) => j === prefix || j.startsWith(`${prefix} `);
     if (on("auth whoami")) return JSON.stringify(whoami);
+    if (on("accounts subscriptions get")) {
+      if (a.plans instanceof Error) throw a.plans;
+      return JSON.stringify((a.plans ?? ["workers_paid"]).map((id) => ({ rate_plan: { id } })));
+    }
     if (on("zones list")) {
       const name = args[args.indexOf("--name") + 1];
       return JSON.stringify(
@@ -313,16 +303,6 @@ function fakeCloudflare(a: Account = {}) {
       events.push(`delete bucket ${args[3]}`);
       return "{}";
     }
-    if (on("zero-trust access applications delete")) {
-      state.apps = state.apps.filter((x) => x.id !== args[4]);
-      events.push(`delete app ${args[4]}`);
-      return "{}";
-    }
-    if (on("zero-trust access policies delete")) {
-      state.policies = state.policies.filter((x) => x.id !== args[4]);
-      events.push(`delete policy ${args[4]}`);
-      return "{}";
-    }
     if (on("r2 buckets list")) {
       if (a.r2) throw a.r2;
       return JSON.stringify({ buckets: state.buckets.map((name) => ({ name })) });
@@ -389,67 +369,9 @@ function fakeCloudflare(a: Account = {}) {
       events.push(`secret ${args[3]}`);
       return "{}";
     }
-    if (on("zero-trust organization get")) {
-      if (state.team instanceof Error) throw state.team;
-      if (!state.team) throw new Error("cf zero-trust organization get exited 1: [9999] not found");
-      return JSON.stringify({ auth_domain: state.team, name: "Acme" });
-    }
-    if (on("zero-trust organization create")) {
-      const b = body(args);
-      if (a.orgCreateRefused) {
-        throw new Error(
-          "cf zero-trust organization create exited 1:\n│ [12006] a Zero Trust plan must be chosen first",
-        );
-      }
-      state.team = String(b.auth_domain);
-      events.push(`create organization ${state.team}`);
-      return JSON.stringify({ auth_domain: state.team, name: b.name });
-    }
-    if (on("zero-trust identity-providers list")) return JSON.stringify(state.idps);
-    if (on("zero-trust identity-providers create")) {
-      const made = { id: `idp-${++n}`, ...body(args) };
-      state.idps.push(made);
-      events.push("create idp");
-      return JSON.stringify(made);
-    }
-    if (on("zero-trust access policies list")) return JSON.stringify(state.policies);
-    if (on("zero-trust access policies create")) {
-      const made = { id: `pol-${++n}`, ...body(args) };
-      state.policies.push(made);
-      events.push("create policy");
-      return JSON.stringify(made);
-    }
-    if (on("zero-trust access policies update")) {
-      const id = args[4];
-      const made = { id, ...body(args) };
-      state.policies = state.policies.map((p) => (p.id === id ? made : p));
-      events.push("update policy");
-      return JSON.stringify(made);
-    }
-    if (on("zero-trust access applications list")) return JSON.stringify(state.apps);
-    if (on("zero-trust access applications create")) {
-      const b = body(args);
-      if (state.appCreateFailures > 0) {
-        state.appCreateFailures--;
-        throw new Error(
-          "cf zero-trust access applications create exited 1: [12130] domain does not belong to zone",
-        );
-      }
-      const made = { id: `app-${++n}`, aud: "aud123", ...b };
-      state.apps.push(made);
-      events.push(`create app ${b.domain}`);
-      return JSON.stringify(made);
-    }
-    if (on("zero-trust access applications update")) {
-      const id = args[4];
-      const made = { id, aud: "aud123", ...body(args) };
-      state.apps = state.apps.map((x) => (x.id === id ? made : x));
-      events.push("update app");
-      return JSON.stringify(made);
-    }
     throw new Error(`unexpected cf ${j}`);
   }
-  return { cf, state, events, bodies };
+  return { cf, state, events };
 }
 
 interface Options extends Account {
@@ -459,11 +381,8 @@ interface Options extends Account {
   deployCode?: number;
   /** Answers to questions, in order; null: no terminal. */
   answers?: (string | null)[] | null;
-  /**
-   * An API token's view of the account's workers.dev subdomain (Ctx.tokenApi): a name, null for
-   * none; undefined: no token, so only `cf workers list` can tell.
-   */
-  subdomain?: string | null | undefined;
+  /** Whether cf runs with an API token (Ctx.tokenApi), which can read who holds a domain. */
+  token?: boolean;
   /** Files Ctx.readFile reads, by path (package.json of the package and of the folder). */
   readable?: Record<string, string>;
   /** What gh and git answer. */
@@ -477,16 +396,28 @@ interface Options extends Account {
 const savedConfig = (h: { dir: string }) =>
   JSON.parse(readFileSync(join(h.dir, "tempra.config.json"), "utf-8"));
 
+/** An instance's settings, mail and all. */
+const CONFIG = {
+  worker: "acme-docs",
+  domain: "docs.acme.dev",
+  mail: { from: "noreply@mail.docs.acme.dev" },
+};
+/** The same before its first setup: no sending address yet. */
+const NEW = { worker: "acme-docs", domain: "docs.acme.dev" };
+/** One from when its owner signed in through Cloudflare Access. */
+const ACCESS = {
+  ...NEW,
+  signin: "access",
+  access: { team: "acme.cloudflareaccess.com", aud: "aud123" },
+};
+/** The sign-in link setup and sign-in-link print. */
+const LINK = /https:\/\/docs\.acme\.dev\/sign-in\/link\?t=([0-9a-f]{64})/;
+
 function harness(o: Options = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tempra-cli-"));
   dirs.push(dir);
   if (o.config !== null) {
-    writeFileSync(
-      join(dir, "tempra.config.json"),
-      JSON.stringify(
-        o.config ?? { worker: "acme-docs", domain: "docs.acme.dev", signin: "access" },
-      ),
-    );
+    writeFileSync(join(dir, "tempra.config.json"), JSON.stringify(o.config ?? CONFIG));
   }
   const cloud = fakeCloudflare({ zones: [{ name: "acme.dev", status: "active" }], ...o });
   const cfCalls: string[][] = [];
@@ -499,7 +430,6 @@ function harness(o: Options = {}) {
   const opened: string[] = [];
   const files = new Map<string, string>();
   const answers = o.answers === undefined ? null : o.answers;
-  let tokenSub = o.subdomain ?? null;
   const readable = new Map(Object.entries(o.readable ?? {}));
   const gh = { installed: true, signedIn: true, remote: "git@github.com:acme/docs.git", ...o.gh };
   const ctx: Ctx = {
@@ -519,9 +449,7 @@ function harness(o: Options = {}) {
       if (cmd.includes("deploy") && !cmd.includes("--dry-run") && (o.deployCode ?? 0) === 0) {
         // What the Worker was deployed with: the settings as they are now.
         const saved = JSON.parse(readFileSync(join(dir, "tempra.config.json"), "utf-8"));
-        cloud.events.push(
-          `deploy${saved.access ? ` with access ${saved.access.aud}` : ""}${saved.mail ? ` with mail ${saved.mail.from}` : ""}`,
-        );
+        cloud.events.push(`deploy${saved.mail ? ` with mail ${saved.mail.from}` : ""}`);
         const name = String(saved.worker);
         const tag = cmd[cmd.indexOf("--tag") + 1];
         cloud.state.versions.unshift({
@@ -544,7 +472,7 @@ function harness(o: Options = {}) {
       }
       return {
         code: o.deployCode ?? 0,
-        output: o.deployOutput ?? "Uploaded acme-docs\nhttps://acme-docs.acme.workers.dev\n",
+        output: o.deployOutput ?? "Uploaded acme-docs\nhttps://docs.acme.dev\n",
       };
     },
     async exec(cmd, opts = {}) {
@@ -569,21 +497,14 @@ function harness(o: Options = {}) {
       return answers.shift() ?? "";
     },
     async tokenApi() {
-      if (o.subdomain === undefined) return null;
-      return async (method, path, body) => {
+      if (!o.token) return null;
+      return async (method, path) => {
         cfCalls.push(["(api)", method, path]);
         if (method === "GET" && path.startsWith("/workers/domains?hostname=")) {
           const host = decodeURIComponent(path.split("=")[1] ?? "");
           return (o.domains ?? []).filter((x) => x.hostname === host);
         }
-        if (path !== "/workers/subdomain") throw new Error(`unexpected api ${method} ${path}`);
-        if (method === "PUT") {
-          tokenSub = (body as { subdomain: string }).subdomain;
-          cloud.events.push(`register subdomain ${tokenSub}`);
-          return { subdomain: tokenSub };
-        }
-        if (!tokenSub) throw new Error("GET /workers/subdomain: 404 10007 no subdomain.");
-        return { subdomain: tokenSub };
+        throw new Error(`unexpected api ${method} ${path}`);
       };
     },
     readFile: (path) => readable.get(path) ?? null,
@@ -640,13 +561,21 @@ describe("arguments", () => {
     }
   });
 
-  test("the usage names setup's three answers as flags, ci, and no access sync", async () => {
+  test("the usage names setup's answers as flags, sign-in-link, ci, and nothing of Access", async () => {
     const h = harness();
     await main(["help"], h.ctx);
-    for (const word of ["--worker", "--domain", "--email", "TEMPRA_OWNER_EMAIL", "  ci "]) {
+    for (const word of [
+      "--worker",
+      "--domain",
+      "--email",
+      "--from",
+      "TEMPRA_OWNER_EMAIL",
+      "  sign-in-link ",
+      "  ci ",
+    ]) {
       expect(h.out()).toContain(word);
     }
-    expect(h.out()).not.toContain("access sync");
+    expect(h.out()).not.toMatch(/\bAccess\b|workers\.dev/);
   });
 
   test("an unknown command is refused with the usage", async () => {
@@ -657,11 +586,18 @@ describe("arguments", () => {
   });
 
   test("unknown subcommands are refused", async () => {
-    for (const argv of [["secrets", "rotate"], ["access", "open"], ["access"]]) {
+    for (const argv of [["secrets", "rotate"], ["mail"], ["mail", "open"]]) {
       const h = harness();
       expect(await main(argv, h.ctx)).toBe(1);
       expect(h.out()).toContain("Unknown:");
     }
+  });
+
+  test("access setup, which older folders have a script for, says sign-in is by email", async () => {
+    const h = harness();
+    expect(await main(["access", "setup"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("everyone signs in by email");
+    expect(h.cfCalls).toEqual([]);
   });
 
   test("without settings, deploy says how to get them and calls nothing", async () => {
@@ -708,7 +644,7 @@ describe("arguments", () => {
 
 describe("deploy", () => {
   test("finds or makes the database, migrates it, makes missing queues, then deploys", async () => {
-    const h = harness({ config: { worker: "acme-docs", signin: "email" } });
+    const h = harness();
     expect(await main(["deploy", "--message", "v1"], h.ctx)).toBe(0);
     expect(calls(h, "d1 create")).toEqual([["d1", "create", "--name", "acme-docs-accounts"]]);
     expect(calls(h, "d1 migrations apply")).toEqual([
@@ -717,15 +653,17 @@ describe("deploy", () => {
     expect(calls(h, "queues create").map((c) => c.at(-1))).toEqual([
       "acme-docs-sweep",
       "acme-docs-agent",
+      "acme-docs-mail",
     ]);
     expect(h.runs).toEqual([["bunx", "cf", "deploy", "--message", "v1"]]);
     // The migrations come before the deploy: a new Worker must find its tables.
-    expect(h.cloud.events.indexOf("migrate")).toBeLessThan(h.cloud.events.indexOf("deploy"));
+    expect(h.cloud.events.indexOf("migrate")).toBeLessThan(
+      h.cloud.events.findIndex((e) => e.startsWith("deploy")),
+    );
   });
 
   test("an existing database is reused, not made again", async () => {
     const h = harness({
-      config: { worker: "acme-docs", signin: "email" },
       existingDb: true,
       queues: ["acme-docs-sweep", "acme-docs-agent", "acme-docs-mail"],
     });
@@ -747,29 +685,39 @@ describe("deploy", () => {
     expect(await main(["deploy"], h.ctx)).toBe(2);
   });
 
-  test("never calls Access, and never sets or prints a setup code", async () => {
+  test("never prints a sign-in link, and never sets or prints a setup code", async () => {
     for (const env of [{}, { CI: "true" }] as Record<string, string>[]) {
-      const h = harness({
-        env,
-        config: {
-          worker: "acme-docs",
-          domain: "docs.acme.dev",
-          signin: "access",
-          access: { team: "acme.cloudflareaccess.com", aud: "aud123" },
-        },
-      });
+      const h = harness({ env });
       expect(await main(["deploy"], h.ctx)).toBe(0);
-      expect(calls(h, "zero-trust")).toEqual([]);
       expect(calls(h, "workers secrets update")).toEqual([]);
       expect(h.out()).not.toMatch(CODE);
-      expect(h.out()).not.toContain("Setup code");
+      expect(h.out()).not.toContain("/sign-in/link");
     }
   });
 
-  test("Access not set up yet: deploy says to run setup, and succeeds", async () => {
-    const h = harness();
+  test("with no domain or no sending address nobody could sign in: refused, and nothing changes", async () => {
+    for (const [config, fix] of [
+      [{ worker: "acme-docs", signin: "access" }, "bun run setup --domain docs.example.com"],
+      [ACCESS, "Run `bun run setup`"],
+    ] as const) {
+      for (const args of [["deploy"], ["deploy", "--dry-run"]]) {
+        const h = harness({ config });
+        expect(await main(args, h.ctx)).toBe(1);
+        expect(h.out()).toContain("Not deployed: people sign in to Tempra by email");
+        expect(h.out()).toContain(fix);
+        expect(h.out()).toContain("What is running now is unchanged");
+        expect(h.cfCalls).toEqual([]);
+        expect(h.runs).toEqual([]);
+      }
+    }
+  });
+
+  test("an instance that signed in through Access and sends mail deploys, and says what to delete", async () => {
+    const h = harness({ config: { ...ACCESS, mail: CONFIG.mail } });
     expect(await main(["deploy"], h.ctx)).toBe(0);
-    expect(h.out()).toContain("bun run setup");
+    expect(h.out()).toContain("Everyone now signs in by email");
+    expect(h.out()).toContain("docs.acme.dev/sign-in/access is no longer used");
+    expect(calls(h, "zero-trust")).toEqual([]);
   });
 });
 
@@ -815,7 +763,7 @@ describe("setup: check first", () => {
   });
 
   test("the settings file's account is cf's, unless CLOUDFLARE_ACCOUNT_ID names another", async () => {
-    const config = { worker: "acme-docs", account: "acc2", signin: "access" };
+    const config = { ...CONFIG, account: "acc2" };
     const h = harness({ config });
     expect(await main(["deploy", "--dry-run"], h.ctx)).toBe(0);
     expect(h.ctx.env.CLOUDFLARE_ACCOUNT_ID).toBe("acc2");
@@ -837,17 +785,14 @@ describe("setup: check first", () => {
       r2: new Error(
         "cf r2 buckets list exited 1:\n[10042] Please enable R2 through the Cloudflare Dashboard.",
       ),
-      team: new Error("cf zero-trust organization get exited 1: [10000] Authentication error"),
     });
     expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
     const out = h.out();
     expect(out).toContain("Fix these first");
     expect(out).toContain("docs.acme.dev is not on a zone in this account");
     expect(out).toContain("https://dash.cloudflare.com/?to=/:account/add-site");
-    expect(out).toContain('--domain ""');
     expect(out).toContain("R2 is not enabled");
     expect(out).toContain("https://dash.cloudflare.com/?to=/:account/r2/overview");
-    expect(out).toContain("Zero Trust organization");
     expect(changes(h)).toEqual([]);
     expect(h.runs).toEqual([]);
     expect(h.asked).toEqual([]);
@@ -859,24 +804,33 @@ describe("setup: check first", () => {
     expect(h.out()).toContain("acme.dev is pending");
   });
 
-  test("an account known to have no workers.dev subdomain is a gap", async () => {
-    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: null });
+  test("no domain is a gap that says why, and how to give one", async () => {
+    const h = harness({ config: { worker: "acme-docs" } });
     expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("no workers.dev subdomain");
-    expect(h.runs).toEqual([]);
+    expect(h.out()).toContain("acme-docs has no domain");
+    expect(h.out()).toContain("bun run setup --domain docs.example.com");
+    expect(changes(h)).toEqual([]);
+  });
+
+  test("a sending address that cannot work is a gap, before anything is made", async () => {
+    const h = harness({ config: NEW });
+    const from = ["--from", "hi@elsewhere.org"];
+    expect(await main(["setup", "--email", "owner@example.com", ...from], h.ctx)).toBe(1);
+    expect(h.out()).toContain("elsewhere.org is not on a zone in this Cloudflare account");
+    expect(changes(h)).toEqual([]);
+    expect(h.saved().mail).toBeUndefined();
   });
 
   test("the plan lists what is about to be made, before it is made", async () => {
-    const h = harness({ team: null });
+    const h = harness({ config: NEW, sending: [] });
     expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
     const out = h.out();
     const plan = out.slice(out.indexOf("About to:"), out.indexOf("D1 migrations"));
     for (const line of [
       "create D1 acme-docs-accounts",
       "create R2 bucket acme-docs-blobs",
-      "create Queues acme-docs-sweep, acme-docs-agent",
-      "create a Zero Trust organization (free), team acme-docs.cloudflareaccess.com",
-      "Access application for docs.acme.dev/sign-in/access",
+      "create Queues acme-docs-sweep, acme-docs-agent, acme-docs-mail",
+      "onboard mail.docs.acme.dev for Cloudflare Email Sending",
       "make owner@example.com the owner",
       "deploy the Worker acme-docs on docs.acme.dev",
     ]) {
@@ -891,8 +845,8 @@ describe("setup: check first", () => {
 });
 
 describe("setup: one command, one deploy, then sign in", () => {
-  test("with a domain: the owner written, Access made, one deploy that carries it", async () => {
-    const h = harness();
+  test("the owner written, the domain sending mail, one deploy that carries it, and a way in", async () => {
+    const h = harness({ config: NEW, sending: [] });
     expect(await main(["setup", "--email", "Owner@Example.com"], h.ctx)).toBe(0);
     expect(h.cloud.events).toEqual([
       "create d1 acme-docs-accounts",
@@ -901,37 +855,93 @@ describe("setup: one command, one deploy, then sign in", () => {
       "mark bucket acme-docs-blobs",
       "create queue acme-docs-sweep",
       "create queue acme-docs-agent",
+      "create queue acme-docs-mail",
       "write INSERT OR IGNORE",
       "write INSERT INTO instance",
-      "create policy",
-      "create app docs.acme.dev/sign-in/access",
-      "deploy with access aud123",
+      "onboard sending mail.docs.acme.dev",
+      "fix dns mail.docs.acme.dev",
+      "deploy with mail noreply@mail.docs.acme.dev",
+      "write INSERT INTO sign_in_links",
     ]);
     expect(h.owner()).toEqual({
       email: "owner@example.com",
       handle: "owner",
       actor: "human:owner",
     });
-    expect(h.saved()).toMatchObject({
-      signin: "access",
-      access: { team: "acme.cloudflareaccess.com", aud: "aud123" },
+    expect(h.saved()).toEqual({
+      ...NEW,
+      account: "acc1",
+      mail: { from: "noreply@mail.docs.acme.dev" },
     });
-    // No setup code on this path, and the last line says where to sign in.
+    // No setup code on this path; the last line is a link that signs the owner in.
     expect(calls(h, "workers secrets")).toEqual([]);
     expect(h.out()).not.toMatch(CODE);
-    expect(h.logs.at(-1)).toBe(
-      "\nOpen https://docs.acme.dev and sign in as owner@example.com (Cloudflare mails you a one-time PIN).",
-    );
+    expect(h.logs.at(-1)).toContain("Sign in as owner@example.com with this link");
+    const secret = LINK.exec(h.logs.at(-1) ?? "")?.[1] ?? "";
+    const rows = (h.cloud.state.db as Database).query("SELECT * FROM sign_in_links").all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ email: "owner@example.com", purpose: "sign-in", used: null });
+    // Only the secret's hash is stored.
+    expect(JSON.stringify(rows)).not.toContain(secret);
   });
 
-  test("the Access policy admits the owner alone; invited people use links and passkeys (TEMPRA-327)", async () => {
-    const h = harness();
-    await main(["setup", "--email", "owner@example.com"], h.ctx);
-    expect(h.cloud.state.policies[0]).toMatchObject({
-      name: "acme-docs: sign-in",
-      decision: "allow",
-      include: [{ email: { email: "owner@example.com" } }],
+  test("--from picks the sending address", async () => {
+    const h = harness({
+      config: NEW,
+      sending: [{ name: "acme.dev", zone: "acme.dev", ready: true }],
     });
+    const argv = ["setup", "--email", "owner@example.com", "--from", "Docs@Acme.dev"];
+    expect(await main(argv, h.ctx)).toBe(0);
+    expect(h.saved().mail).toEqual({ from: "docs@acme.dev" });
+    expect(calls(h, "email-sending subdomains create")).toEqual([]);
+  });
+
+  test("an Access instance moves to email: its owner stays, and its old settings go", async () => {
+    const h = harness({ config: ACCESS, sending: [], existingDb: true });
+    own(h);
+    expect(await main(["setup"], h.ctx)).toBe(0);
+    expect(h.saved()).toEqual({ ...NEW, account: "acc1", mail: CONFIG.mail });
+    expect(h.owner()?.email).toBe("o@x.y");
+    expect(h.out()).toContain("docs.acme.dev/sign-in/access is no longer used");
+  });
+
+  test("Workers Paid: asked of a new instance only when the account does not show it", async () => {
+    const argv = ["setup", "--email", "owner@example.com"];
+    const paid = harness({ answers: [] });
+    expect(await main(argv, paid.ctx)).toBe(0);
+    expect(paid.asked).toEqual([]);
+
+    for (const plans of [["teams_free"], new Error("cf accounts subscriptions get exited 1")]) {
+      const no = harness({ plans, answers: [""] });
+      expect(await main(argv, no.ctx)).toBe(1);
+      expect(no.asked[0]?.q).toContain("on Workers Paid? [y/N]");
+      expect(no.out()).toContain("Nothing was changed. Choose Workers Paid at");
+      expect(changes(no)).toEqual([]);
+
+      const yes = harness({ plans, answers: ["y"] });
+      expect(await main(argv, yes.ctx)).toBe(0);
+
+      // Nobody to ask: it is said, and setup goes on.
+      const script = harness({ plans, env: { CI: "true" }, answers: [] });
+      expect(await main(argv, script.ctx)).toBe(0);
+      expect(script.asked).toEqual([]);
+      expect(script.out()).toContain("Tempra needs Workers Paid");
+    }
+
+    const owned = harness({ plans: [], existingDb: true, answers: [] });
+    own(owned);
+    expect(await main(["setup"], owned.ctx)).toBe(0);
+    expect(owned.asked).toEqual([]);
+  });
+
+  test("in CI the link is not printed: logs may be public", async () => {
+    const h = harness({ env: { CI: "true" } });
+    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
+    expect(h.out()).not.toContain("/sign-in/link");
+    expect(h.cloud.events).not.toContain("write INSERT INTO sign_in_links");
+    expect(h.logs.at(-1)).toBe(
+      "\nOpen https://docs.acme.dev and sign in as owner@example.com with your email. If mail does not arrive, `bunx tempra sign-in-link` prints a link.",
+    );
   });
 
   test("the owner's email is asked once, the Cloudflare login's as the default", async () => {
@@ -994,166 +1004,9 @@ describe("setup: one command, one deploy, then sign in", () => {
     expect(h.out()).toContain("already has an owner; --email changes nothing");
     expect(h.owner()?.email).toBe("owner@example.com");
     expect(h.asked).toEqual([]);
-    // Only a deploy: Access was as it should be, and nothing else was made.
-    expect(h.cloud.events.slice(before)).toEqual(["deploy with access aud123"]);
-    expect(h.out()).toContain("Access is as it should be");
-  });
-
-  test("a policy that admits anyone with a PIN is converged to the owner alone, once", async () => {
-    const listed = {
-      id: "pol-old",
-      name: "acme-docs: sign-in",
-      decision: "allow",
-      include: [{ login_method: { id: "otp" } }],
-      exclude: [],
-      require: [],
-    };
-    const app = {
-      id: "app-old",
-      aud: "aud123",
-      name: "acme-docs",
-      domain: "docs.acme.dev/sign-in/access",
-      destinations: [{ type: "public", uri: "docs.acme.dev/sign-in/access" }],
-      type: "self_hosted",
-      session_duration: "5m",
-      allowed_idps: ["otp"],
-      auto_redirect_to_identity: true,
-      app_launcher_visible: false,
-      policies: [{ id: "pol-old", precedence: 1 }],
-    };
-    const h = harness({
-      existingDb: true,
-      policies: [listed],
-      apps: [app],
-      config: {
-        worker: "acme-docs",
-        domain: "docs.acme.dev",
-        signin: "access",
-        access: { team: "acme.cloudflareaccess.com", aud: "aud123" },
-      },
-    });
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
-    expect(changes(h).filter((e) => /policy|app|organization|idp/.test(e))).toEqual([
-      "update policy",
-    ]);
-    expect(h.cloud.state.policies).toEqual([
-      expect.objectContaining({
-        id: "pol-old",
-        include: [{ email: { email: "owner@example.com" } }],
-      }),
-    ]);
-    expect(h.cloud.state.apps).toHaveLength(1);
-    const before = h.cloud.events.length;
-    expect(await main(["setup"], h.ctx)).toBe(0);
-    expect(changes({ cloud: { events: h.cloud.events.slice(before) } })).toEqual([]);
-  });
-
-  test("access setup before there is an owner admits nobody; access sync is no longer needed", async () => {
-    const listed = {
-      id: "pol-old",
-      name: "acme-docs: sign-in",
-      decision: "allow",
-      include: [{ login_method: { id: "otp" } }],
-    };
-    const h = harness({ policies: [listed] });
-    expect(await main(["access", "setup"], h.ctx)).toBe(0);
-    expect(h.cloud.state.policies[0]).toMatchObject({
-      include: [{ email_domain: { domain: "invalid" } }],
-    });
-    expect(h.saved().access).toEqual({ team: "acme.cloudflareaccess.com", aud: "aud123" });
-    expect(h.out()).toContain("bun run deploy");
-
-    const sync = harness();
-    expect(await main(["access", "sync"], sync.ctx)).toBe(0);
-    expect(sync.out()).toContain("Nothing to sync");
-    expect(sync.cfCalls).toEqual([]);
-  });
-
-  test("no Zero Trust organization: one is made before the application", async () => {
-    const h = harness({ team: null });
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
-    expect(h.cloud.events).toContain("create organization acme-docs.cloudflareaccess.com");
-    expect(
-      h.cloud.events.indexOf("create organization acme-docs.cloudflareaccess.com"),
-    ).toBeLessThan(h.cloud.events.indexOf("create app docs.acme.dev/sign-in/access"));
-    expect(h.saved().access.team).toBe("acme-docs.cloudflareaccess.com");
-    expect(h.cloud.bodies).toContainEqual({
-      name: "Tempra",
-      auth_domain: "acme-docs.cloudflareaccess.com",
-    });
-  });
-
-  test("workers.dev with a known subdomain: Access first, one deploy", async () => {
-    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: "acme" });
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
-    expect(
-      h.cloud.events.filter((e) => e.startsWith("create app") || e.startsWith("deploy")),
-    ).toEqual([
-      "create app acme-docs.acme.workers.dev/sign-in/access",
-      "deploy with access aud123",
-    ]);
-    expect(h.logs.at(-1)).toContain("Open https://acme-docs.acme.workers.dev and sign in");
-  });
-
-  test("workers.dev, subdomain unknown: deploy, make the application, deploy again by itself", async () => {
-    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: undefined });
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
-    expect(
-      h.cloud.events.filter((e) => e.startsWith("create app") || e.startsWith("deploy")),
-    ).toEqual([
-      "deploy",
-      "create app acme-docs.acme.workers.dev/sign-in/access",
-      "deploy with access aud123",
-    ]);
-    expect(h.runs).toHaveLength(2);
-    expect(h.logs.at(-1)).toBe(
-      "\nOpen https://acme-docs.acme.workers.dev and sign in as owner@example.com (Cloudflare mails you a one-time PIN).",
-    );
-  });
-
-  test("workers.dev with only a login: the subdomain from another Worker's URL, one deploy", async () => {
-    const h = harness({
-      config: { worker: "acme-docs", signin: "access" },
-      workers: [
-        { name: "blog", subdomain: { enabled: true, url: "https://blog.acme.workers.dev" } },
-      ],
-    });
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
-    expect(calls(h, "workers list")).not.toEqual([]);
-    expect(
-      h.cloud.events.filter((e) => e.startsWith("create app") || e.startsWith("deploy")),
-    ).toEqual([
-      "create app acme-docs.acme.workers.dev/sign-in/access",
-      "deploy with access aud123",
-    ]);
-    expect(h.runs).toHaveLength(1);
-  });
-
-  test("no workers.dev subdomain: --subdomain registers one with a token, then one deploy", async () => {
-    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: null });
-    expect(
-      await main(["setup", "--email", "owner@example.com", "--subdomain", "acme"], h.ctx),
-    ).toBe(0);
-    expect(h.out()).toContain("register acme.workers.dev as the account's workers.dev subdomain");
-    expect(
-      h.cloud.events.filter(
-        (e) => e.startsWith("register") || e.startsWith("create app") || e.startsWith("deploy"),
-      ),
-    ).toEqual([
-      "register subdomain acme",
-      "create app acme-docs.acme.workers.dev/sign-in/access",
-      "deploy with access aud123",
-    ]);
-  });
-
-  test("no workers.dev subdomain and no --subdomain: a gap that says both ways out", async () => {
-    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: null });
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("--subdomain <name>");
-    expect(h.out()).toContain("workers-and-pages");
-    expect(changes(h)).toEqual([]);
-    expect(await main(["setup", "--subdomain", "Not_ok"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("a workers.dev subdomain is lowercase");
+    // Only a deploy: nothing else was made, a sign-in link neither.
+    expect(h.cloud.events.slice(before)).toEqual(["deploy with mail noreply@mail.docs.acme.dev"]);
+    expect(h.out()).not.toContain("/sign-in/link");
   });
 
   test("setup deploys quietly, with cf's output shown only when the deploy fails", async () => {
@@ -1170,51 +1023,6 @@ describe("setup: one command, one deploy, then sign in", () => {
     expect(bad.logs.at(-1)).toBe("cf deploy failed (exit 1).");
   });
 
-  test("a deploy refused for want of a workers.dev subdomain says how to get one", async () => {
-    const h = harness({
-      config: { worker: "acme-docs", signin: "email" },
-      deployCode: 1,
-      deployOutput: "You need to register a workers.dev subdomain before publishing to workers.dev",
-    });
-    expect(await main(["deploy"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("This account has no workers.dev subdomain yet");
-  });
-
-  test("no Zero Trust organization and Cloudflare will not make one: what to click, exactly", async () => {
-    const h = harness({ team: null, orgCreateRefused: true });
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("[12006] a Zero Trust plan must be chosen first");
-    expect(h.out()).toContain("https://one.dash.cloudflare.com/");
-    expect(h.out()).toContain("team name acme-docs");
-    expect(h.out()).toContain("Zero Trust Free plan");
-    expect(h.out()).toContain("bun run setup");
-    expect(h.runs).toEqual([]);
-  });
-
-  test("an application refused before the Worker exists: deploy, make it, deploy again", async () => {
-    const h = harness({ appCreateFailures: 1 });
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
-    expect(h.out()).toContain("could not be made before the Worker exists");
-    expect(
-      h.cloud.events.filter((e) => e.startsWith("create app") || e.startsWith("deploy")),
-    ).toEqual(["deploy", "create app docs.acme.dev/sign-in/access", "deploy with access aud123"]);
-  });
-
-  test("Access refused for want of permission stops setup with the way to fix it", async () => {
-    const h = harness({ team: null });
-    // The organization cannot be created with this login.
-    const cf = h.ctx.cf;
-    h.ctx.cf = async (args, opts) => {
-      if (args.join(" ").startsWith("zero-trust organization create")) {
-        throw new Error("cf zero-trust organization create exited 1: [10000] Authentication error");
-      }
-      return cf(args, opts);
-    };
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("bunx cf auth login --force");
-    expect(h.runs).toEqual([]);
-  });
-
   test("with flags and no settings file, nothing is asked and the domain is kept", async () => {
     const h = harness({ config: null, answers: [] });
     expect(
@@ -1227,24 +1035,16 @@ describe("setup: one command, one deploy, then sign in", () => {
     expect(h.saved()).toMatchObject({
       worker: "team-docs",
       domain: "docs.acme.dev",
-      signin: "access",
+      mail: { from: "noreply@mail.docs.acme.dev" },
     });
     expect(h.runs[0]).toEqual(["bunx", "cf", "deploy"]);
-
-    const workersDev = harness({ config: null, answers: [], subdomain: "acme" });
-    expect(
-      await main(
-        ["setup", "--worker", "x-docs", "--domain", "", "--email", "a@b.co"],
-        workersDev.ctx,
-      ),
-    ).toBe(0);
-    expect(workersDev.saved().domain).toBeNull();
   });
 
   test("bad flags are refused before anything runs", async () => {
     for (const argv of [
       ["setup", "--worker", "Bad Name"],
       ["setup", "--domain", "https://docs.acme.dev"],
+      ["setup", "--domain", ""],
     ]) {
       const h = harness({ config: null });
       expect(await main(argv, h.ctx)).toBe(1);
@@ -1252,16 +1052,15 @@ describe("setup: one command, one deploy, then sign in", () => {
     }
   });
 
-  test("with no settings file and no terminal, the defaults are written", async () => {
-    const h = harness({ config: null, subdomain: "acme" });
-    expect(await main(["setup", "--email", "a@b.co"], h.ctx)).toBe(0);
-    expect(h.saved()).toMatchObject({
-      worker: "tempra",
-      domain: null,
-      title: "Tempra",
-      signin: "access",
-      render: false,
-    });
+  test("with no settings file and no terminal, the domain must be a flag; the rest has defaults", async () => {
+    const none = harness({ config: null });
+    expect(await main(["setup", "--email", "a@b.co"], none.ctx)).toBe(1);
+    expect(none.out()).toContain("An instance needs a domain in your Cloudflare account");
+    expect(none.cfCalls).toEqual([]);
+
+    const h = harness({ config: null });
+    expect(await main(["setup", "--domain", "docs.acme.dev", "--email", "a@b.co"], h.ctx)).toBe(0);
+    expect(h.saved()).toMatchObject({ worker: "tempra", title: "Tempra", render: false });
   });
 
   test("in CI with no settings file and no --worker, it refuses rather than guess", async () => {
@@ -1299,8 +1098,6 @@ describe("setup: the setup code is the fallback", () => {
     expect(code).toMatch(CODE);
     expect(h.out().split(code)).toHaveLength(2); // printed exactly once
     expect(h.out()).toContain("https://docs.acme.dev/claim");
-    // Access is set up all the same: the claim's page is not behind it.
-    expect(h.saved().access).toBeDefined();
   });
 
   test("in CI with no email, sets no setup code and prints none", async () => {
@@ -1322,17 +1119,50 @@ describe("setup: the setup code is the fallback", () => {
 
   test("once claimed, no code and no question", async () => {
     const h = harness({ existingDb: true });
-    const db = h.cloud.state.db as Database;
-    db.run(
-      "INSERT INTO users (id, email, actor, handle, created) VALUES ('u1', 'o@x.y', 'human:o', 'o', '2026-01-01')",
-    );
-    db.run("INSERT INTO instance (id, owner, claimed) VALUES (1, 'u1', '2026-01-01')");
+    own(h);
     expect(await main(["setup"], h.ctx)).toBe(0);
     expect(calls(h, "workers secrets update")).toEqual([]);
     expect(h.asked).toEqual([]);
-    expect(h.logs.at(-1)).toBe(
-      "\nOpen https://docs.acme.dev and sign in (Cloudflare mails you a one-time PIN).",
-    );
+    expect(h.out()).not.toContain("/claim");
+  });
+});
+
+/** Gives an instance's existing database an owner, o@x.y. */
+function own(h: { cloud: { state: { db: Database | null } } }) {
+  const db = h.cloud.state.db as Database;
+  db.run(
+    "INSERT INTO users (id, email, actor, handle, created) VALUES ('u1', 'o@x.y', 'human:o', 'o', '2026-01-01')",
+  );
+  db.run("INSERT INTO instance (id, owner, claimed) VALUES (1, 'u1', '2026-01-01')");
+}
+
+describe("sign-in-link", () => {
+  test("prints a new one-time link for the owner, and deploys nothing", async () => {
+    const h = harness({ existingDb: true });
+    own(h);
+    expect(await main(["sign-in-link"], h.ctx)).toBe(0);
+    expect(h.out()).toContain("This link signs you in as o@x.y, the owner.");
+    expect(h.out()).toMatch(LINK);
+    expect(h.cloud.events).toEqual(["write INSERT INTO sign_in_links"]);
+    expect(h.runs).toEqual([]);
+  });
+
+  test("refused in CI, with no domain and before anyone owns the instance", async () => {
+    const ci = harness({ existingDb: true, env: { CI: "true" } });
+    own(ci);
+    const noDomain = harness({ config: { worker: "acme-docs" }, existingDb: true });
+    const noOwner = harness({ existingDb: true });
+    for (const [h, why] of [
+      [ci, "CI logs may be public"],
+      [noDomain, "has no domain yet"],
+      [noOwner, "has no owner yet"],
+      [harness(), "has no owner yet"],
+    ] as const) {
+      expect(await main(["sign-in-link"], h.ctx)).toBe(1);
+      expect(h.out()).toContain(why);
+      expect(h.out()).not.toContain("/sign-in/link");
+      expect(h.cloud.events).toEqual([]);
+    }
   });
 });
 
@@ -1342,7 +1172,6 @@ describe("deploy: the version", () => {
 
   test("each deploy is tagged with the installed version, unless a tag is given", async () => {
     const h = harness({
-      config: { worker: "acme-docs", signin: "email" },
       readable: { "/pkg/package.json": pkg("0.3.0") },
     });
     expect(await main(["deploy"], h.ctx)).toBe(0);
@@ -1350,7 +1179,7 @@ describe("deploy: the version", () => {
     expect(await main(["deploy", "--tag", "mine"], h.ctx)).toBe(0);
     expect(h.runs.at(-1)).toEqual(["bunx", "cf", "deploy", "--tag", "mine"]);
     // From the repository there is no package version: no tag.
-    const repo = harness({ config: { worker: "acme-docs", signin: "email" } });
+    const repo = harness();
     expect(await main(["deploy"], repo.ctx)).toBe(0);
     expect(repo.runs.at(-1)).toEqual(["bunx", "cf", "deploy"]);
   });
@@ -1395,7 +1224,6 @@ describe("deploy: the version", () => {
 
   test("update with nothing new deploys nothing; a version can be named", async () => {
     const h = harness({
-      config: { worker: "acme-docs", signin: "email" },
       readable: { "/pkg/package.json": pkg("0.3.0") },
       run: () => ({ code: 0, output: "" }),
     });
@@ -1410,19 +1238,16 @@ describe("deploy: the version", () => {
 });
 
 describe("mail", () => {
-  const withDomain = { worker: "acme-docs", domain: "docs.acme.dev", signin: "access" };
-
-  test("on workers.dev it is refused before anything is read, and says what to do instead", async () => {
-    const h = harness({ config: { worker: "acme-docs", signin: "access" } });
+  test("with no domain it is refused before anything is read, and says what to do instead", async () => {
+    const h = harness({ config: { worker: "acme-docs" } });
     expect(await main(["mail", "setup"], h.ctx)).toBe(1);
-    expect(h.out()).toContain("is on workers.dev, so it cannot send mail");
+    expect(h.out()).toContain("Cloudflare sends only from a domain in your account");
     expect(h.out()).toContain("bun run setup --domain");
-    expect(h.out()).toContain("send them the instance's address yourself");
     expect(h.cfCalls).toEqual([]);
   });
 
   test("a sending address on no zone of the account is refused, and nothing changes", async () => {
-    const h = harness({ config: withDomain });
+    const h = harness({ config: NEW, sending: [] });
     expect(await main(["mail", "setup", "--from", "hi@elsewhere.org"], h.ctx)).toBe(1);
     expect(h.out()).toContain("elsewhere.org is not on a zone in this Cloudflare account");
     expect(changes(h)).toEqual([]);
@@ -1430,28 +1255,28 @@ describe("mail", () => {
   });
 
   test("onboards the domain, adds its records, makes the Queue, saves mail and deploys", async () => {
-    const h = harness({ config: withDomain, existingDb: true });
+    const h = harness({ config: ACCESS, sending: [], existingDb: true });
     expect(await main(["mail", "setup"], h.ctx)).toBe(0);
     expect(h.out()).toContain("onboard mail.docs.acme.dev for Cloudflare Email Sending");
     expect(changes(h)).toEqual([
       "onboard sending mail.docs.acme.dev",
       "fix dns mail.docs.acme.dev",
-      "create queue acme-docs-mail",
       "create queue acme-docs-sweep",
       "create queue acme-docs-agent",
+      "create queue acme-docs-mail",
     ]);
     expect(h.cloud.events.at(-1)).toBe("deploy with mail noreply@mail.docs.acme.dev");
     expect(h.saved().mail).toEqual({ from: "noreply@mail.docs.acme.dev" });
-    expect(h.saved().signin).toBe("access");
-    expect(h.out()).toContain("Sign-in stays Cloudflare Access");
-    expect(h.out()).toContain("Workers Free");
+    // What Access needed goes from the settings.
+    expect(h.saved()).toEqual({ ...NEW, mail: { from: "noreply@mail.docs.acme.dev" } });
+    expect(h.out()).toContain("The Cloudflare Access application");
     // The zone is passed by id.
     expect(calls(h, "email-sending subdomains create")[0]).toContain("zone-acme.dev");
   });
 
   test("run again with everything in place: no onboarding, no records, only the deploy", async () => {
     const h = harness({
-      config: { ...withDomain, mail: { from: "hi@acme.dev" } },
+      config: { ...NEW, mail: { from: "hi@acme.dev" } },
       sending: [{ name: "acme.dev", zone: "acme.dev", ready: true }],
       queues: ["acme-docs-sweep", "acme-docs-agent", "acme-docs-mail"],
     });
@@ -1461,7 +1286,7 @@ describe("mail", () => {
   });
 
   test("--dry-run says what it would do and changes nothing", async () => {
-    const h = harness({ config: withDomain });
+    const h = harness({ config: NEW, sending: [] });
     expect(await main(["mail", "setup", "--dry-run"], h.ctx)).toBe(0);
     expect(h.out()).toContain("Would:");
     expect(changes(h)).toEqual([]);
@@ -1470,39 +1295,26 @@ describe("mail", () => {
   });
 
   test("Cloudflare refusing to onboard or to add records: where to do it by hand", async () => {
-    const onboard = harness({ config: withDomain, sendingCreateRefused: true });
+    const onboard = harness({ config: NEW, sending: [], sendingCreateRefused: true });
     expect(await main(["mail", "setup"], onboard.ctx)).toBe(1);
     expect(onboard.out()).toContain("[2010] Email Sending is not available on this account");
     expect(onboard.out()).toContain("email-service/sending");
     expect(onboard.saved().mail).toBeUndefined();
     expect(onboard.runs).toEqual([]);
 
-    const dns = harness({ config: withDomain, dnsFixRefused: true });
+    const dns = harness({ config: NEW, sending: [], dnsFixRefused: true });
     expect(await main(["mail", "setup"], dns.ctx)).toBe(1);
     expect(dns.out()).toContain("multiple SPF records");
     expect(dns.out()).toContain("another MX, SPF, DKIM or DMARC record");
     expect(dns.saved().mail).toBeUndefined();
   });
 
-  test("--signin email switches sign-in to mailed links with mail", async () => {
-    const h = harness({ config: withDomain });
-    expect(await main(["mail", "setup", "--signin", "email"], h.ctx)).toBe(0);
-    expect(h.saved().signin).toBe("email");
-    expect(h.out()).toContain("People sign in with a link mailed to them");
-    expect(await main(["mail", "setup", "--signin", "pigeon"], h.ctx)).toBe(1);
-  });
-
-  test("mail off removes it and deploys, but not while sign-in needs it", async () => {
-    const h = harness({ config: { ...withDomain, mail: { from: "hi@acme.dev" } } });
-    expect(await main(["mail", "off"], h.ctx)).toBe(0);
-    expect(h.saved().mail).toBeUndefined();
-    expect(h.cloud.events.at(-1)).toBe("deploy");
-    const email = harness({
-      config: { ...withDomain, signin: "email", mail: { from: "hi@acme.dev" } },
-    });
-    expect(await main(["mail", "off"], email.ctx)).toBe(1);
-    expect(email.out()).toContain("nobody could sign in");
-    expect(email.saved().mail).toEqual({ from: "hi@acme.dev" });
+  test("mail off is refused: it is how people sign in", async () => {
+    const h = harness();
+    expect(await main(["mail", "off"], h.ctx)).toBe(1);
+    expect(h.out()).toContain("it is how people sign in");
+    expect(h.saved()).toEqual(CONFIG);
+    expect(h.runs).toEqual([]);
   });
 });
 
@@ -1620,19 +1432,19 @@ describe("setup: the instance's names must be its own", () => {
   });
 
   test("run twice, the second run passes the test it made the first time", async () => {
-    const h = harness({ config: { worker: "acme-docs", signin: "email" } });
+    const h = harness();
     expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
     const before = h.cloud.events.length;
     h.logs.length = 0;
     expect(await main(["setup"], h.ctx)).toBe(0);
-    expect(h.cloud.events.slice(before)).toEqual(["deploy"]);
+    expect(h.cloud.events.slice(before)).toEqual(["deploy with mail noreply@mail.docs.acme.dev"]);
   });
 });
 
 describe("setup: the domain must be free", () => {
   test("another Worker's Custom Domain is a gap (read with an API token)", async () => {
     const h = harness({
-      subdomain: "acme",
+      token: true,
       domains: [{ hostname: "docs.acme.dev", service: "marketing-site" }],
     });
     expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(1);
@@ -1646,7 +1458,7 @@ describe("setup: the domain must be free", () => {
 
   test("the instance's own Custom Domain is no gap", async () => {
     const h = harness({
-      subdomain: "acme",
+      token: true,
       domains: [{ hostname: "docs.acme.dev", service: "acme-docs" }],
       dns: [{ name: "docs.acme.dev", type: "AAAA", content: "100::" }],
     });
@@ -1680,12 +1492,6 @@ describe("setup: the domain must be free", () => {
     h.logs.length = 0;
     expect(await main(["setup"], h.ctx)).toBe(0);
   });
-
-  test("on workers.dev nothing of the domain is read", async () => {
-    const h = harness({ config: { worker: "acme-docs", signin: "access" }, subdomain: "acme" });
-    expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
-    expect(calls(h, "dns")).toEqual([]);
-  });
 });
 
 describe("status", () => {
@@ -1697,13 +1503,12 @@ describe("status", () => {
     expect(changes(h)).toEqual([]);
   });
 
-  test("after setup: URL, versions, owner, resources, Access, mail and @tempra", async () => {
+  test("after setup: URL, versions, owner, resources, mail and @tempra", async () => {
     const h = harness({
       readable: {
         "/pkg/package.json": JSON.stringify({ name: "@tempra/instance", version: "0.3.0" }),
       },
       kv: [{ id: "kv1", title: "acme-docs-oauth-kv" }],
-      apps: [],
     });
     expect(await main(["setup", "--email", "owner@example.com"], h.ctx)).toBe(0);
     h.logs.length = 0;
@@ -1715,12 +1520,17 @@ describe("status", () => {
     expect(out).toContain("owner@example.com (@owner)");
     expect(out).toContain("acme-docs-sweep, acme-docs-agent");
     expect(out).toContain("acme-docs-oauth-kv");
-    expect(out).toContain(
-      "Cloudflare Access (acme.cloudflareaccess.com), docs.acme.dev/sign-in/access",
-    );
-    expect(out).toContain("Mail       off: `bun run mail setup` turns it on");
+    expect(out).toContain("Sign-in    by email, sent from noreply@mail.docs.acme.dev");
     expect(out).toContain("@tempra    off");
     expect(out).toContain("Feedback   off: set BRUTAL_URL and BRUTAL_INGEST_KEY");
+  });
+});
+
+describe("status: sign-in", () => {
+  test("says when nobody can sign in for want of mail", async () => {
+    const h = harness({ config: NEW });
+    expect(await main(["status"], h.ctx)).toBe(0);
+    expect(h.out()).toContain("nobody can sign in: run `bun run setup`");
   });
 });
 
@@ -1768,17 +1578,16 @@ describe("destroy", () => {
     const out = h.out();
     for (const what of [
       "the Worker acme-docs",
-      "the Access application for docs.acme.dev/sign-in/access",
-      'the Access policy "acme-docs: sign-in"',
       "the Queue acme-docs-sweep",
       "the Queue acme-docs-agent",
+      "the Queue acme-docs-mail",
       "the KV namespace acme-docs-oauth-kv",
       "the D1 database acme-docs-accounts",
       "the R2 bucket acme-docs-blobs",
     ]) {
       expect(out).toContain(what);
     }
-    expect(out).toContain("It keeps: the Zero Trust organization");
+    expect(out).toContain("It keeps: the sending domain and its DNS records");
     expect(h.asked.at(-1)?.q).toContain("Type the Worker's name, acme-docs");
     // Its Queue consumers, then the Worker; nothing that is not the instance's.
     expect(h.cloud.events.slice(0, 3)).toEqual([
@@ -2000,52 +1809,14 @@ describe("secrets", () => {
     expect(calls(h, "workers secrets update")).toHaveLength(1);
 
     const owned = harness({ existingDb: true });
-    const db = owned.cloud.state.db as Database;
-    db.run(
-      "INSERT INTO users (id, email, actor, handle, created) VALUES ('u1', 'o@x.y', 'human:o', 'o', '2026-01-01')",
-    );
-    db.run("INSERT INTO instance (id, owner, claimed) VALUES (1, 'u1', '2026-01-01')");
+    own(owned);
     expect(await main(["secrets", "setup-code"], owned.ctx)).toBe(1);
     expect(calls(owned, "workers secrets update")).toEqual([]);
   });
 });
 
-describe("access setup", () => {
-  test("--dry-run writes nothing, to Cloudflare or the settings", async () => {
-    const h = harness();
-    const before = readFileSync(join(h.dir, "tempra.config.json"), "utf-8");
-    expect(await main(["access", "setup", "--dry-run"], h.ctx)).toBe(0);
-    expect(changes(h)).toEqual([]);
-    expect(readFileSync(join(h.dir, "tempra.config.json"), "utf-8")).toBe(before);
-    expect(h.out()).toContain("Would:");
-  });
-
-  test("on workers.dev it finds the host from the application already made, or takes --host", async () => {
-    const app = { id: "a1", aud: "audold", domain: "acme-docs.acme.workers.dev/sign-in/access" };
-    const h = harness({
-      apps: [app],
-      config: {
-        worker: "acme-docs",
-        signin: "access",
-        access: { team: "acme.cloudflareaccess.com", aud: "audold" },
-      },
-    });
-    const code = await main(["access", "setup"], h.ctx);
-    expect(h.out()).toContain("acme-docs.acme.workers.dev/sign-in/access");
-    expect(code).toBe(0);
-
-    const unknown = harness({ config: { worker: "acme-docs", signin: "access" } });
-    expect(await main(["access", "setup"], unknown.ctx)).toBe(1);
-    expect(unknown.out()).toContain("--host");
-    expect(
-      await main(["access", "setup", "--host", "acme-docs.acme.workers.dev"], unknown.ctx),
-    ).toBe(0);
-    expect(unknown.cloud.events).toContain("create app acme-docs.acme.workers.dev/sign-in/access");
-  });
-});
-
 describe("ci", () => {
-  test("the token page asks for what deploy needs, on one account, and nothing for Access", () => {
+  test("the token page asks for what deploy needs, on one account, and nothing for email", () => {
     const url = new URL(tokenUrl("Tempra deploy (acme-docs)", "acc1"));
     expect(`${url.origin}${url.pathname}`).toBe("https://dash.cloudflare.com/profile/api-tokens");
     expect(url.searchParams.get("accountId")).toBe("acc1");
@@ -2063,7 +1834,9 @@ describe("ci", () => {
       { key: "d1", type: "edit" },
       { key: "queues", type: "edit" },
     ]);
-    expect(keys.some((k) => /access|user|membership|account_settings/.test(k.key))).toBe(false);
+    expect(keys.some((k) => /email|access|user|membership|account_settings/.test(k.key))).toBe(
+      false,
+    );
     expect(deployPermissions(true).map((p) => p.key)).toContain("workers_routes");
     expect(deployPermissions(false).map((p) => p.key)).not.toContain("workers_routes");
 
@@ -2090,7 +1863,7 @@ describe("ci", () => {
 
     const devOnly = harness({
       answers: ["cf-token-secret"],
-      config: { worker: "acme-docs", signin: "access" },
+      config: { worker: "acme-docs" },
     });
     expect(await main(["ci"], devOnly.ctx)).toBe(0);
     const plain = new URL(devOnly.opened[0] ?? "");
@@ -2180,20 +1953,9 @@ describe("helpers", () => {
     expect(newSetupCode(() => new Uint8Array(16))).toBe("0000-0000-0000-0000");
   });
 
-  test("the account's subdomain is read from a Worker's workers.dev URL", () => {
-    expect(subdomainFromUrl("https://blog.acme-co.workers.dev")).toBe("acme-co");
-    expect(subdomainFromUrl("https://blog.acme-co.workers.dev/")).toBe("acme-co");
-    expect(subdomainFromUrl("https://docs.acme.dev")).toBeNull();
-    expect(subdomainFromUrl(undefined)).toBeNull();
-  });
-
-  test("the instance URL is its domain's, else the workers.dev one cf printed", () => {
-    const d = resolveDeployment({ worker: "acme-docs" });
-    expect(instanceUrl(d, "Deployed\n  https://acme-docs.acme.workers.dev\n")).toBe(
-      "https://acme-docs.acme.workers.dev",
-    );
-    expect(instanceUrl(d, "no url")).toBeNull();
-    expect(instanceUrl(resolveDeployment({ worker: "x", domain: "d.example" }), "")).toBe(
+  test("the instance URL is its domain's", () => {
+    expect(instanceUrl(resolveDeployment({ worker: "acme-docs" }))).toBeNull();
+    expect(instanceUrl(resolveDeployment({ worker: "x", domain: "d.example" }))).toBe(
       "https://d.example",
     );
   });

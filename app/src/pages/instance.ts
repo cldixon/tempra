@@ -17,7 +17,6 @@ export type LimitName = "libraries" | "tokens" | "storage_mb";
 
 /** GET /api/v1/instance. */
 export interface InstanceInfo {
-  signin: "email" | "access";
   agent: { on: boolean; daily_usd: number };
   limits: Record<LimitName, LimitView>;
 }
@@ -115,12 +114,6 @@ export async function loadInstance(): Promise<InstanceData> {
   return { instance, people, parts, activity };
 }
 
-/** The sign-in method in people's words. */
-export const SIGNIN_WORDS: Record<InstanceInfo["signin"], string> = {
-  email: "email links, or a passkey",
-  access: "Cloudflare Access for you; links you send and passkeys for everyone else",
-};
-
 /** Whether the instance sends mail, by its optional parts; unknown (no parts route) is no. */
 export function mailOn(parts: Part[] | null): boolean {
   return parts?.find((p) => p.id === "email")?.on ?? false;
@@ -128,7 +121,7 @@ export function mailOn(parts: Part[] | null): boolean {
 
 /**
  * What the page says after an invitation, by the server's outcome (TEMPRA-327). Every invitation
- * comes with a link the page shows to copy: it signs the person in once, then asks for a passkey,
+ * comes with a link the page shows to copy: it signs the person in once,
  * so the words say whether the mail carries it too or the owner must send it.
  */
 export function invitedWords(email: string, outcome: string): string {
@@ -145,4 +138,4 @@ export function invitedWords(email: string, outcome: string): string {
 }
 
 /** What the link under an invitation, or a new sign-in link, does: in the page's words. */
-export const LINK_WORDS = `It signs them in once, within 7 days, then asks them to add a passkey for next time.`;
+export const LINK_WORDS = `It signs them in once, within 7 days. After that, they sign in with their email.`;

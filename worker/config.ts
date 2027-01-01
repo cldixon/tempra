@@ -17,19 +17,6 @@ import { bindings, defineConfig, triggers, exports as workerExports } from "cf/c
  * Free of Worker code imports: cf evaluates it, and scripts and tests import it under bun.
  */
 
-export type Signin = "access" | "email";
-
-/**
- * The Cloudflare Access application that proves who signs in when `signin` is "access"
- * (TEMPRA-246): its team domain (`<team>.cloudflareaccess.com`, the tokens' issuer; the bare team
- * name is accepted) and its audience tag. scripts/access-app.ts makes the application and returns
- * both. Neither is a secret: every token Access sends carries them.
- */
-export interface AccessSettings {
-  team: string;
-  aud: string;
-}
-
 /** Where an instance's mail comes from. */
 export interface MailSettings {
   /** The sending address, such as `noreply@mail.docs.example.com`. */
@@ -46,21 +33,15 @@ export interface TempraFile {
    * so a deploy-only token, which cannot look the account up, is all CI needs.
    */
   account?: string;
-  /** A custom domain on a zone in the same account. Without one, workers.dev serves the instance. */
+  /** The instance's domain, on a zone in the same account. The CLI deploys no instance without one. */
   domain?: string | null;
   /** The instance's name for people. Read and typed; the Worker binds no title yet. */
   title?: string;
   /**
-   * How people sign in (TEMPRA-246): "email" (links mailed from the instance, the default) or
-   * "access" (Cloudflare Access at one path, `/sign-in/access`; `access` names the application).
-   */
-  signin?: Signin;
-  /** The Access application, when `signin` is "access". */
-  access?: AccessSettings;
-  /**
    * Mail (TEMPRA-245): the address the instance sends from, on a domain onboarded for Cloudflare
-   * Email Sending (`tempra mail setup` does it). With it the Worker binds EMAIL, MAIL_QUEUE and the
-   * 5-minute cron; without it no mail is sent. `mailFrom`, the operator's own setting, wins.
+   * Email Sending (`tempra setup` does it). With it the Worker binds EMAIL, MAIL_QUEUE and the
+   * 5-minute cron; people sign in with links mailed from it, so `tempra deploy` refuses an
+   * instance without one. `mailFrom`, the operator's own setting, wins.
    */
   mail?: MailSettings;
   /**
@@ -121,9 +102,6 @@ export interface TempraSettings extends TempraFile {
 export interface Deployment {
   name: string;
   title?: string;
-  signin?: Signin;
-  /** The Access application, its team as a full domain. */
-  access?: AccessSettings;
   /** Whether RENDER is bound (TempraFile.render), outside local dev. */
   renders?: boolean;
   /** The diagram render Worker this deployment binds to as RENDER (TEMPRA-165, render/). */
@@ -194,37 +172,12 @@ export function limiterNamespaces(worker: string): {
   return { write: String(base), request: String(base + 1), session: String(base + 2) };
 }
 
-const ACCESS_DOMAIN = ".cloudflareaccess.com";
-
-/**
- * The Access settings checked and the team made a full domain (`acme` or
- * `acme.cloudflareaccess.com` alike give `acme.cloudflareaccess.com`); none for none.
- */
-export function resolveAccess(a: Partial<AccessSettings> | undefined): AccessSettings | undefined {
-  if (!a) return undefined;
-  const team = (a.team ?? "").trim().toLowerCase();
-  const aud = (a.aud ?? "").trim();
-  if (!team && !aud) return undefined;
-  const name = team.endsWith(ACCESS_DOMAIN) ? team.slice(0, -ACCESS_DOMAIN.length) : team;
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
-    throw new Error(`access.team must be a Zero Trust team name, not ${JSON.stringify(a.team)}`);
-  }
-  if (!/^[A-Za-z0-9]+$/.test(aud)) {
-    throw new Error(`access.aud must be the Access application's audience tag`);
-  }
-  return { team: `${name}${ACCESS_DOMAIN}`, aud };
-}
-
 /** Settings with every resource named: the given names, else ones made from the Worker's. */
 export function resolveDeployment(s: TempraSettings): Deployment {
   const w = s.worker;
   if (!w || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(w)) {
     throw new Error(`Not a Worker name: ${w || "(unset)"} (lowercase letters, digits and dashes)`);
   }
-  if (s.signin !== undefined && s.signin !== "access" && s.signin !== "email") {
-    throw new Error(`signin must be "access" or "email", not ${JSON.stringify(s.signin)}`);
-  }
-  const access = resolveAccess(s.access);
   const mailFrom = s.mailFrom || s.mail?.from || undefined;
   if (mailFrom !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailFrom)) {
     throw new Error(`mail.from must be an email address, not ${JSON.stringify(mailFrom)}`);
@@ -232,8 +185,6 @@ export function resolveDeployment(s: TempraSettings): Deployment {
   return {
     name: w,
     ...(s.title !== undefined && { title: s.title }),
-    ...(s.signin !== undefined && { signin: s.signin }),
-    ...(access && { access }),
     renders: s.render ?? false,
     render: s.renderWorker ?? `${w}-render`,
     ...(s.domain && { host: s.domain }),
@@ -371,12 +322,6 @@ export function workerConfig(
       // Nightly exports (exports/<library id>/<date>/) older than this are deleted; the newest stays.
       EXPORT_RETENTION_DAYS: bindings.text("30"),
 
-      // How people sign in (TEMPRA-246, src/access-signin.ts): "email" or "access", and for
-      // "access" the Access application's team domain and audience tag ("" for none). Not secrets.
-      SIGNIN: bindings.text(d.signin ?? "email"),
-      ACCESS_TEAM: bindings.text(d.access?.team ?? ""),
-      ACCESS_AUD: bindings.text(d.access?.aud ?? ""),
-
       // Storage per library, SQLite plus attachments: the default until the instance's owner
       // sets one on the Instance page (tempra-dev service/limits; limits.ts StorageLimit).
       LIBRARY_STORAGE_MB: bindings.text("100"),
@@ -482,18 +427,11 @@ function node(): NodeModules {
 }
 
 /** Environment variables that override the file, for CI. (`account`'s is cf's CLOUDFLARE_ACCOUNT_ID.) */
-export const ENV: Record<Exclude<keyof TempraFile, "account" | "access" | "mail">, string> = {
+export const ENV: Record<Exclude<keyof TempraFile, "account" | "mail">, string> = {
   worker: "TEMPRA_WORKER",
   domain: "TEMPRA_DOMAIN",
   title: "TEMPRA_TITLE",
-  signin: "TEMPRA_SIGNIN",
   render: "TEMPRA_RENDER",
-};
-
-/** Environment variables that override the file's `access`, field by field; "" clears one. */
-export const ACCESS_ENV: Record<keyof AccessSettings, string> = {
-  team: "TEMPRA_ACCESS_TEAM",
-  aud: "TEMPRA_ACCESS_AUD",
 };
 
 /** The environment variable that overrides the file's `mail.from`; "" turns mail off. */
@@ -553,16 +491,6 @@ export function loadTempraConfig(
   for (const [key, name] of Object.entries(ENV) as [keyof typeof ENV, string][]) {
     const value = env[name];
     if (value !== undefined) overrides[key] = fromEnv(key, value);
-  }
-  // `access` merges field by field: CI may set the audience tag alone.
-  const accessEnv: Partial<AccessSettings> = {};
-  for (const [key, name] of Object.entries(ACCESS_ENV) as [keyof AccessSettings, string][]) {
-    const value = env[name];
-    if (value !== undefined) accessEnv[key] = value;
-  }
-  if (Object.keys(accessEnv).length > 0) {
-    const merged = { ...file?.access, ...accessEnv };
-    overrides.access = merged.team || merged.aud ? merged : undefined;
   }
   const mailEnv = env[MAIL_ENV];
   if (mailEnv !== undefined) overrides.mail = mailEnv.trim() ? { from: mailEnv.trim() } : undefined;

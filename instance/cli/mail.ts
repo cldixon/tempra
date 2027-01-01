@@ -1,29 +1,17 @@
 /**
- * `tempra mail`: mail as an optional part an owner turns on with one command (tempra-dev
- * `service/instances.md`, Required and optional parts). An instance without it sends nothing:
- * invitations are links the owner passes on, and notifications stay in the bell.
- *
- * `mail setup` onboards the sending domain for Cloudflare Email Sending through cf (the
+ * The mail an instance sends, which is how people sign in (tempra-dev `service/accounts.md`):
+ * Cloudflare Email Sending, onboarded through cf for a domain on one of the account's zones (the
  * dashboard's "Onboard Domain": `email-sending subdomains create`, which adds the records on the
- * `cf-bounce` name and `_dmarc` when there is none), makes sure those DNS records are in place
- * (`dns status`, then `dns fix`), creates the mail Queue, saves `mail.from` in
- * tempra.config.json and deploys, so the Worker binds EMAIL, MAIL_QUEUE and the 5-minute cron.
- * It checks first and says plainly what it cannot do. Safe to run again.
+ * `cf-bounce` name and `_dmarc` when there is none), with those DNS records in place (`dns status`,
+ * then `dns fix`) and the address saved as `mail.from` in tempra.config.json, so the Worker binds
+ * EMAIL, MAIL_QUEUE and the 5-minute cron. `tempra setup` does it with the rest; `tempra mail setup`
+ * does it alone, to correct it or to change the address. Safe to run again.
  */
-import { configPath as settingsPath } from "../../worker/config.ts";
-import { permissionError } from "../../worker/scripts/access-app.ts";
-import { cfReason, ensureQueuesNamed } from "../../worker/scripts/cf-run.ts";
+import { type Deployment, configPath as settingsPath } from "../../worker/config.ts";
+import { permissionError } from "../../worker/scripts/cf-api.ts";
+import { cfReason } from "../../worker/scripts/cf-run.ts";
 import { emailOk, normalizeEmail } from "../../worker/src/claim-owner.ts";
-import {
-  CliError,
-  type Ctx,
-  deploy,
-  deployment,
-  findZone,
-  inCi,
-  takeFlags,
-  USAGE,
-} from "./commands.ts";
+import { CliError, type Ctx, deploy, deployment, findZone, takeFlags, USAGE } from "./commands.ts";
 import { readSettings, writeSettings } from "./settings.ts";
 
 /** Where an owner onboards a sending domain by hand. */
@@ -47,77 +35,64 @@ interface DnsStatus {
 /** The address mail comes from when none is given: `noreply@mail.<the instance's domain>`. */
 export const defaultFrom = (host: string) => `noreply@mail.${host}`;
 
-export async function mail(ctx: Ctx, args: string[]): Promise<number> {
-  const { flags, rest } = takeFlags(args, ["from", "signin"]);
-  const [sub] = rest;
-  if (sub === "off") return await mailOff(ctx);
-  if (sub !== "setup") throw new CliError(`Unknown: mail ${sub ?? ""}\n\n${USAGE}`);
-  return await mailSetup(ctx, flags, rest.includes("--dry-run"));
+/** What the sending domain has and what it needs (`planMail`), for `applyMail` to do. */
+export interface MailPlan {
+  from: string;
+  domain: string;
+  zone: { id: string; name: string };
+  /** The domain as Email Sending has it; undefined when it is not onboarded, or is disabled. */
+  sending: Sending | undefined;
+  /** What `applyMail` will change in Cloudflare, for the owner to read first. */
+  todo: string[];
 }
 
-async function mailSetup(
-  ctx: Ctx,
-  flags: Record<string, string>,
-  dryRun: boolean,
-): Promise<number> {
-  const d = deployment(ctx);
-  const signin = flags.signin?.trim();
-  if (signin !== undefined && signin !== "email" && signin !== "access") {
-    throw new CliError(`--signin is "email" or "access", not ${JSON.stringify(signin)}.`);
-  }
-  if (!d.host) {
-    throw new CliError(
-      `${d.name} is on workers.dev, so it cannot send mail: Cloudflare sends only from a domain on a zone in your account, and the links in mail need the instance's own address, which workers.dev does not give the Worker. Move it to a domain first (\`bun run setup --domain docs.example.com\`), then run \`bun run mail setup\`.\nWithout mail, invite people from Instance in the app and send them the instance's address yourself: they sign in there with the email you invited.`,
-    );
-  }
-  const from = normalizeEmail(flags.from || d.mailFrom || defaultFrom(d.host));
+/**
+ * The address mail comes from: `given` (`--from`), else the settings', else `defaultFrom` the
+ * instance's domain; undefined for an instance with no domain.
+ */
+export function senderFor(d: Deployment, given?: string): string | undefined {
+  const raw = given || d.mailFrom || (d.host ? defaultFrom(d.host) : "");
+  if (!raw) return undefined;
+  const from = normalizeEmail(raw);
   if (!emailOk(from) || !/@[a-z0-9.-]+\.[a-z]{2,}$/.test(from)) {
     throw new CliError(`Not an address to send from: ${from}`);
   }
-  const domain = from.slice(from.indexOf("@") + 1);
+  return from;
+}
 
-  // Check first: the zone, and what Email Sending already has.
-  ctx.log(`Checking mail from ${from}`);
+/** Reads what sending from this address needs; a string is the gap that stops it, with its fix. */
+export async function planMail(ctx: Ctx, from: string): Promise<MailPlan | string> {
+  const domain = from.slice(from.indexOf("@") + 1);
   const zone = await findZone(ctx, domain);
   if (!zone) {
-    throw new CliError(
-      `Nothing was changed. ${domain} is not on a zone in this Cloudflare account, and Cloudflare sends only from those. Send from an address on one of your zones: \`bun run mail setup --from noreply@mail.<your zone>\`.`,
-    );
+    return `Mail cannot come from ${from}: ${domain} is not on a zone in this Cloudflare account, and Cloudflare sends only from those. Send from an address on one of your zones with \`--from noreply@mail.<your zone>\`.`;
   }
   if (zone.status && zone.status !== "active") {
-    throw new CliError(
-      `Nothing was changed. The zone ${zone.name} is ${zone.status}: finish moving its nameservers to Cloudflare, then run \`bun run mail setup\` again.`,
-    );
+    return `The zone ${zone.name}, which mail is sent from, is ${zone.status}: finish moving its nameservers to Cloudflare, then run this again.`;
   }
   let sending: Sending | undefined;
   try {
-    sending = sendingDomains(
-      await ctx.cf(["email-sending", "subdomains", "list", "-z", zone.id]),
-    ).find((s) => s.name === domain);
+    sending = await findSending(ctx, zone.id, domain);
   } catch (e) {
-    if (permissionError(e)) throw new CliError(refused(e));
+    if (permissionError(e)) return refused(e);
     // Listed again once it is made.
   }
-  const ready =
-    sending?.enabled !== false && sending ? await dnsReady(ctx, zone.id, sending) : false;
+  if (sending?.enabled === false) sending = undefined;
+  const todo = !sending
+    ? [
+        `onboard ${domain} for Cloudflare Email Sending (adds MX and SPF on cf-bounce.${domain}, DKIM on cf-bounce._domainkey.${domain}, and DMARC on _dmarc.${domain} when it has none)`,
+      ]
+    : (await dnsReady(ctx, zone.id, sending))
+      ? []
+      : [`add the missing Email Sending DNS records for ${domain}`];
+  return { from, domain, zone, sending, todo };
+}
 
-  const plan = [
-    ...(sending && sending.enabled !== false
-      ? ready
-        ? []
-        : [`add the missing Email Sending DNS records for ${domain}`]
-      : [
-          `onboard ${domain} for Cloudflare Email Sending (adds MX and SPF on cf-bounce.${domain}, DKIM on cf-bounce._domainkey.${domain}, and DMARC on _dmarc.${domain} when it has none)`,
-        ]),
-    `create the Queue ${d.mailQueue}`,
-    `save "mail": { "from": "${from}" }${signin && signin !== d.signin ? ` and "signin": "${signin}"` : ""} in tempra.config.json`,
-    `deploy ${d.name}, which then mails invitations, notifications${(signin ?? d.signin) === "email" ? " and sign-in links" : ""}`,
-  ];
-  ctx.log(`\n${dryRun ? "Would" : "About to"}:\n${plan.map((p) => `  - ${p}`).join("\n")}\n`);
-  if (dryRun) return 0;
-
-  // The sending domain.
-  if (!sending || sending.enabled === false) {
+/** Onboards the sending domain, puts its DNS records in place and saves the address. */
+export async function applyMail(ctx: Ctx, d: Deployment, plan: MailPlan): Promise<void> {
+  const { from, domain, zone } = plan;
+  let { sending } = plan;
+  if (!sending) {
     try {
       const made = sendingDomains(
         `[${await ctx.cf(["email-sending", "subdomains", "create", "--name", domain, "-z", zone.id])}]`,
@@ -126,17 +101,14 @@ async function mailSetup(
     } catch (e) {
       if (permissionError(e)) throw new CliError(refused(e));
       throw new CliError(
-        `Cloudflare did not onboard ${domain} for Email Sending (${cfReason(e)}). Onboard it in the dashboard: ${EMAIL_SENDING_PAGE}, Onboard Domain, choose ${domain}. Then run \`bun run mail setup\` again.`,
+        `Cloudflare did not onboard ${domain} for Email Sending (${cfReason(e)}). Onboard it in the dashboard: ${EMAIL_SENDING_PAGE}, Onboard Domain, choose ${domain}. Then run \`bun run setup\` again.`,
       );
     }
-    sending ??= sendingDomains(
-      await ctx.cf(["email-sending", "subdomains", "list", "-z", zone.id]),
-    ).find((s) => s.name === domain);
+    sending ??= await findSending(ctx, zone.id, domain);
     if (!sending) throw new CliError(`Onboarded ${domain}, but cannot find it to check its DNS.`);
     ctx.log(`Onboarded ${domain} for Email Sending.`);
   }
 
-  // Its DNS records: put in place, then checked.
   if (!(await dnsReady(ctx, zone.id, sending))) {
     try {
       await ctx.cf([
@@ -150,65 +122,87 @@ async function mailSetup(
       ]);
     } catch (e) {
       throw new CliError(
-        `Cloudflare could not add ${domain}'s mail records (${cfReason(e)}). It refuses when the name already has another MX, SPF, DKIM or DMARC record: remove those in the zone's DNS (https://dash.cloudflare.com/?to=/:account/${zone.name}/dns/records), or send from another name with \`--from noreply@<another name>\`, then run \`bun run mail setup\` again.`,
+        `Cloudflare could not add ${domain}'s mail records (${cfReason(e)}). It refuses when the name already has another MX, SPF, DKIM or DMARC record: remove those in the zone's DNS (https://dash.cloudflare.com/?to=/:account/${zone.name}/dns/records), or send from another name with \`--from noreply@<another name>\`, then run \`bun run setup\` again.`,
       );
     }
     if (!(await dnsReady(ctx, zone.id, sending))) {
       ctx.log(
-        `${domain}'s records are added; Cloudflare may take a few minutes to see them. Mail sent before then is retried.`,
+        `${domain}'s records are added; Cloudflare may take a few minutes to see them, and sign-in mail may not arrive until then.`,
       );
     }
   }
-
-  await ensureQueuesNamed([d.mailQueue], ctx.cf);
-
-  const path = settingsPath(ctx.dir, ctx.env);
-  const file = readSettings(path);
-  if (!file) {
-    throw new CliError(
-      `No ${path} to save mail in. Set TEMPRA_MAIL_FROM=${from} where you deploy, then deploy.`,
-    );
-  }
-  writeSettings(path, { ...file, mail: { from }, ...(signin && { signin }) });
-  ctx.log(`Saved mail in ${path}.`);
-  if (ctx.env.TEMPRA_MAIL_FROM !== undefined && ctx.env.TEMPRA_MAIL_FROM !== from) {
-    ctx.log("TEMPRA_MAIL_FROM is set here and overrides the file: unset it, or set it to this.");
-  }
-
-  const code = await deploy(ctx, []);
-  if (code !== 0) return code;
-  const nowSignin = signin ?? d.signin;
-  ctx.log(
-    `\nMail is on: ${d.name} sends from ${from}. On Workers Free, Cloudflare delivers only to addresses verified in your account; Workers Paid delivers to anyone.${
-      nowSignin === "email"
-        ? "\nPeople sign in with a link mailed to them (Cloudflare Access is no longer used for sign-in)."
-        : "\nSign-in stays Cloudflare Access. `bun run mail setup --signin email` would sign people in with mailed links instead, which takes none of Zero Trust's seats."
-    }`,
-  );
-  if (!inCi(ctx.env)) ctx.log("Commit tempra.config.json, so deploys from CI keep mail on.");
-  return 0;
+  saveFrom(ctx, d, from);
 }
 
-/** `mail off`: the file's `mail` removed, then a deploy, which unbinds EMAIL and its cron. */
-async function mailOff(ctx: Ctx): Promise<number> {
-  const d = deployment(ctx);
-  if (d.signin === "email") {
+/** Saves the address as `mail.from`, and drops what an older version kept for Cloudflare Access. */
+function saveFrom(ctx: Ctx, d: Deployment, from: string): void {
+  const path = settingsPath(ctx.dir, ctx.env);
+  const overridden = ctx.env.TEMPRA_MAIL_FROM;
+  if (overridden !== undefined && overridden.trim() !== from) {
     throw new CliError(
-      `${d.name} signs people in with mailed links, so without mail nobody could sign in. Switch sign-in back first: \`bun run access setup\`, then set "signin": "access" in tempra.config.json.`,
+      `TEMPRA_MAIL_FROM is set here and overrides ${path}: unset it, or set it to ${from}, then run this again.`,
     );
   }
-  const path = settingsPath(ctx.dir, ctx.env);
   const file = readSettings(path);
-  if (!file?.mail) {
-    ctx.log(`${d.name} sends no mail; nothing to turn off.`);
-    return 0;
+  if (!file) {
+    if (overridden !== undefined) return;
+    throw new CliError(
+      `No ${path} to save the sending address in. Set TEMPRA_MAIL_FROM=${from} where you deploy, then deploy.`,
+    );
   }
-  const { mail: _off, ...rest } = file;
-  writeSettings(path, rest);
-  ctx.log(
-    `Removed mail from ${path}. The sending domain, its DNS records and the Queue ${d.mailQueue} stay; \`bun run destroy\` deletes the Queue with the rest.`,
-  );
-  return await deploy(ctx, []);
+  const {
+    signin: _s,
+    access,
+    ...rest
+  } = file as typeof file & { signin?: unknown; access?: unknown };
+  if (file.mail?.from !== from || "signin" in file || "access" in file) {
+    writeSettings(path, { ...rest, mail: { from } });
+    ctx.log(
+      `Saved the sending address, ${from}, in ${path}. Commit it, so deploys from CI use it.`,
+    );
+  }
+  if (access) ctx.log(accessNote(d));
+}
+
+/** What an owner whose instance signed in through Cloudflare Access is told, once it does not. */
+export const accessNote = (d: Deployment) =>
+  `Everyone now signs in by email. The Cloudflare Access application for ${d.host}/sign-in/access is no longer used: delete it under Access, Applications at https://one.dash.cloudflare.com/.`;
+
+export async function mail(ctx: Ctx, args: string[]): Promise<number> {
+  const { flags, rest } = takeFlags(args, ["from"]);
+  const [sub] = rest;
+  if (sub === "off") {
+    throw new CliError("Mail cannot be turned off: it is how people sign in.");
+  }
+  if (sub !== "setup") throw new CliError(`Unknown: mail ${sub ?? ""}\n\n${USAGE}`);
+  const d = deployment(ctx);
+  const from = senderFor(d, flags.from);
+  if (!d.host || !from) {
+    throw new CliError(
+      `${d.name} has no domain, and Cloudflare sends only from a domain in your account. Give it one, which sets up mail too: \`bun run setup --domain docs.example.com\`.`,
+    );
+  }
+  ctx.log(`Checking mail from ${from}`);
+  const plan = await planMail(ctx, from);
+  if (typeof plan === "string") throw new CliError(`Nothing was changed. ${plan}`);
+  const dryRun = rest.includes("--dry-run");
+  const todo = [
+    ...plan.todo,
+    ...(from === d.mailFrom ? [] : [`save "mail": { "from": "${from}" } in tempra.config.json`]),
+    `deploy ${d.name}, which then mails sign-in links, invitations and notifications`,
+  ];
+  ctx.log(`\n${dryRun ? "Would" : "About to"}:\n${todo.map((p) => `  - ${p}`).join("\n")}\n`);
+  if (dryRun) return 0;
+  await applyMail(ctx, d, plan);
+  const code = await deploy(ctx, []);
+  if (code === 0) ctx.log(`\n${d.name} sends mail from ${from}, and people sign in with it.`);
+  return code;
+}
+
+/** A zone's sending domain of this name, or undefined. */
+async function findSending(ctx: Ctx, zoneId: string, name: string): Promise<Sending | undefined> {
+  const out = await ctx.cf(["email-sending", "subdomains", "list", "-z", zoneId]);
+  return sendingDomains(out).find((s) => s.name === name);
 }
 
 function sendingDomains(out: string): Sending[] {

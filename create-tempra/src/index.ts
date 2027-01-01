@@ -4,13 +4,14 @@
  *
  * The folder holds the owner's settings (tempra.config.json) and depends on @tempra/instance, which
  * ships the prebuilt Worker and the tempra CLI. It is meant to be its own git repository: commit
- * it, and updating Tempra is bumping that dependency. Asks for a Worker name and an optional
- * custom domain (or takes them as flags), then runs `tempra setup`, which asks for the owner's
+ * it, and updating Tempra is bumping that dependency. Asks for a Worker name and a domain in the
+ * owner's Cloudflare account (or takes them as flags), then runs `tempra setup`, which asks for the owner's
  * email: three questions at most.
  *
  *   --worker <name>   the Worker's name (default: from the folder's name)
- *   --domain <host>   a custom domain; "" for workers.dev
+ *   --domain <host>   the instance's domain, on a zone in the Cloudflare account
  *   --email <email>   the owner's email, passed on to `tempra setup`
+ *   --mail-from <a>   the address mail comes from, passed on too (default: noreply@mail.<domain>)
  *   --from <spec>     install @tempra/instance from <spec> instead of npm (a version, a tarball)
  *   --no-setup        stop after writing and installing the folder
  */
@@ -31,7 +32,7 @@ try {
   console.error((e as Error).message);
   process.exit(1);
 }
-const { folder, from, noSetup, given, email } = parsed;
+const { folder, from, noSetup, given, email, mailFrom } = parsed;
 const dir = resolve(folder);
 const name = basename(dir);
 const tty = !!process.stdin.isTTY && !process.env.CI;
@@ -64,7 +65,7 @@ if ((await $`git --version`.nothrow().quiet()).exitCode === 0) {
   await $`git init -q`.cwd(dir).nothrow().quiet();
 }
 
-const next = `Next, in ${folder}: \`bun run setup${email ? ` --email ${email}` : ""}\` checks your Cloudflare account, creates what the instance needs, makes you its owner and deploys.`;
+const next = `Next, in ${folder}: \`bun run ${["setup", ...setupArgs({ email, mailFrom })].join(" ")}\` checks your Cloudflare account, creates what the instance needs, makes you its owner and deploys.`;
 // Without a terminal, setup runs only when the owner's email was given: nothing is left to ask.
 if (noSetup || (!tty && !email)) {
   console.log(`\n${next}\n`);
@@ -83,7 +84,7 @@ if (!signedIn && tty) {
   await interactive(["bunx", "cf", "auth", "login"]);
 }
 // setup checks the account and lists what it will create before it creates anything.
-await interactive(["bunx", "tempra", "setup", ...setupArgs(email)]);
+await interactive(["bunx", "tempra", "setup", ...setupArgs({ email, mailFrom })]);
 console.log(`\nYour instance lives in ${folder}: commit it, and deploy with \`bun run deploy\`.\n`);
 
 function cfEnv() {

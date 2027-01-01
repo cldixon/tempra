@@ -22,7 +22,6 @@ export { COMPATIBILITY, SESSION_REQUESTS_PER_MINUTE } from "./config.ts";
 const PRODUCTION: TempraSettings = {
   worker: "tempra",
   title: "Tempra",
-  signin: "email",
   render: true,
   renderWorker: "tempra-render",
   // The app at the apex, the landing page its signed-out home (TEMPRA-276).
@@ -46,7 +45,6 @@ const PRODUCTION: TempraSettings = {
 const STAGING: TempraSettings = {
   worker: "tempra-staging",
   title: "Tempra (staging)",
-  signin: "email",
   render: true,
   renderWorker: "tempra-render-staging",
   domain: "staging.tempra.dev",
@@ -77,7 +75,6 @@ function previewSettings(pr: string, ids: { d1?: string; kv?: string } = {}): Te
   return {
     worker: `tempra-pr-${pr}`,
     title: `Tempra (PR ${pr})`,
-    signin: "email",
     render: true,
     renderWorker: `tempra-render-pr-${pr}`,
     domain: `pr-${pr}.tempra.dev`,

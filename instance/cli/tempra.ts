@@ -7,7 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cloudflareApi } from "../../worker/scripts/access-app.ts";
+import { cloudflareApi } from "../../worker/scripts/cf-api.ts";
 import { cf, setCfDir } from "../../worker/scripts/cf-run.ts";
 import { type Ctx, main } from "./commands.ts";
 
@@ -80,7 +80,7 @@ const ctx: Ctx = {
     }
   },
   async tokenApi() {
-    // cf has no command for some calls (the workers.dev subdomain); an API token reaches them.
+    // cf has no command for some calls (which Worker holds a domain); an API token reaches them.
     const token = process.env.CLOUDFLARE_API_TOKEN;
     const account = token ? await accountId() : null;
     return token && account ? cloudflareApi(account, token) : null;

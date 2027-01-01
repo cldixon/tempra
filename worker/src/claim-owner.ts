@@ -1,3 +1,5 @@
+import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
+import { sha256Hex } from "./format/hash";
 import { HANDLE_HOLD_DAYS, handleFromEmail } from "./handles";
 
 /**
@@ -49,8 +51,7 @@ export const NEW_USER_SQL = `INSERT OR IGNORE INTO users (id, email, actor, hand
 
 export const INSTANCE_OWNER_SQL = "SELECT owner FROM instance WHERE id = 1";
 
-/** The owner's email, for the Access policy that lets only the owner through (TEMPRA-327). */
-export const OWNER_EMAIL_SQL =
+const OWNER_EMAIL_SQL =
   "SELECT u.email FROM instance i JOIN users u ON u.id = i.owner WHERE i.id = 1";
 
 /** The instance owner's email, or null before anyone owns it. */
@@ -127,4 +128,34 @@ export async function claimInstance(
   const user = await findOrMakeUser(sql, email, now);
   const changed = await sql.run(CLAIM_SQL, [user.id, new Date(now()).toISOString()]);
   return changed ? user : null;
+}
+
+/** How long the link `createOwnerLink` makes works: a new domain can take a while to answer. */
+export const OWNER_LINK_MINUTES = 60;
+
+/**
+ * A single-use sign-in link's secret for the instance's owner, written straight into the database
+ * (TEMPRA-337): how `tempra setup` lets the owner in the first time, and how `tempra sign-in-link`
+ * does when mail is down. It is a row as `Sessions.createLink` makes, with no code; only its hash
+ * is stored. Null before anyone owns the instance.
+ */
+export async function createOwnerLink(
+  sql: Sql,
+  now: () => number = Date.now,
+): Promise<{ email: string; secret: string } | null> {
+  const email = await ownerEmailOf(sql);
+  if (!email) return null;
+  const secret = bytesToHex(randomBytes(32));
+  const t = now();
+  await sql.run(
+    `INSERT INTO sign_in_links (hash, email, created, expires, ip, purpose, user, code_hash)
+     VALUES (?1, ?2, ?3, ?4, NULL, 'sign-in', NULL, NULL)`,
+    [
+      sha256Hex(secret),
+      email,
+      new Date(t).toISOString(),
+      new Date(t + OWNER_LINK_MINUTES * 60_000).toISOString(),
+    ],
+  );
+  return { email, secret };
 }

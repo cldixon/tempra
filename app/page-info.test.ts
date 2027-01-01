@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { flushSync } from "svelte";
 import { actorView } from "./src/agents";
 import type { FeedEvent } from "./src/live";
@@ -7,6 +7,10 @@ import type { Live } from "./src/page/live";
 import PageInfo from "./src/page/PageInfo.svelte";
 import { Urls } from "./src/urls";
 import { draw } from "./test/dom";
+
+// Dates are drawn without a year only in their own year, so "now" stays in the fixtures' year.
+beforeAll(() => setSystemTime(new Date("2026-12-15T12:00:00Z")));
+afterAll(() => setSystemTime());
 
 // Page info (TEMPRA-283; tempra-dev: decisions/page-tools-in-the-corner): what History and
 // Properties held, in one card: the newer version and the check on top, then About this page and

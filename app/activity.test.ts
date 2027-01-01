@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import {
   type ActivityDay,
   bulkTitle,
@@ -34,6 +34,10 @@ import { following } from "./src/paging";
 import { localTime, relativeTime } from "./src/ui";
 import { Urls } from "./src/urls";
 import { draw } from "./test/dom";
+
+// Dates are drawn without a year only in their own year, so "now" stays in the fixtures' year.
+beforeAll(() => setSystemTime(new Date("2026-12-15T12:00:00Z")));
+afterAll(() => setSystemTime());
 
 // Activity's model (app/src/activity.ts): by page (days of page rows, Working now), Every event,
 // days and times.

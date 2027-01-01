@@ -33,7 +33,6 @@ describe("the owner's instance settings, over the API", () => {
     const r = await call(s.app, "/api/v1/instance");
     expect(r.status).toBe(200);
     expect((await r.json()) as unknown).toEqual({
-      signin: "email",
       agent: { on: false, daily_usd: 5 },
       limits: {
         libraries: { value: 10, default: 10, set: false },
@@ -42,15 +41,11 @@ describe("the owner's instance settings, over the API", () => {
       },
     });
     // The storage default is the deployment's LIBRARY_STORAGE_MB.
-    Object.assign(s.env, { SIGNIN: "access", LIBRARY_STORAGE_MB: "250" });
+    Object.assign(s.env, { LIBRARY_STORAGE_MB: "250" });
     const on = (await (await call(s.app, "/api/v1/instance")).json()) as {
-      signin: string;
       limits: { storage_mb: unknown };
     };
-    expect([on.signin, on.limits.storage_mb]).toEqual([
-      "access",
-      { value: 250, default: 250, set: false },
-    ]);
+    expect(on.limits.storage_mb).toEqual({ value: 250, default: 250, set: false });
   });
 
   test("the limits: a number, null for no limit, or back to the default", async () => {

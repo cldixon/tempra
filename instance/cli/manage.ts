@@ -4,7 +4,7 @@
  * (`Ctx.cf`) and the machine through `Ctx`, so tests run them on stand-ins.
  */
 import type { Deployment } from "../../worker/config.ts";
-import { cfApi, SIGN_IN_PATH } from "../../worker/scripts/access-app.ts";
+import { cfApi } from "../../worker/scripts/cf-api.ts";
 import { buckets, cfReason, d1Id, kvTitle } from "../../worker/scripts/cf-run.ts";
 import { instanceOwner } from "../../worker/src/claim-owner.ts";
 import {
@@ -49,32 +49,6 @@ async function kvFound(ctx: Ctx, d: Deployment): Promise<{ id: string; title: st
   return null;
 }
 
-/** The instance's Access application: by the audience tag in its settings, else by its path. */
-async function accessAppFound(
-  ctx: Ctx,
-  d: Deployment,
-  host: string | null,
-): Promise<{ id: string; domain: string; aud?: string } | null> {
-  const apps = (await cfApi(ctx.cf)("GET", "/access/apps")) as {
-    id: string;
-    domain?: string;
-    aud?: string;
-  }[];
-  const hit =
-    (d.access?.aud && apps.find((a) => a.aud === d.access?.aud)) ||
-    (host && apps.find((a) => a.domain === `${host}${SIGN_IN_PATH}`));
-  return hit ? { id: hit.id, domain: hit.domain ?? "", ...(hit.aud && { aud: hit.aud }) } : null;
-}
-
-/** The Access policy setup made for the instance (access-app.ts names it). */
-async function accessPolicyFound(ctx: Ctx, d: Deployment): Promise<{ id: string } | null> {
-  const policies = (await cfApi(ctx.cf)("GET", "/access/policies")) as {
-    id: string;
-    name: string;
-  }[];
-  return policies.find((p) => p.name === `${d.name}: sign-in`) ?? null;
-}
-
 /** The version a deployment runs, from the tag `tempra deploy` gives each version. */
 async function deployedVersion(ctx: Ctx, worker: string): Promise<string | null> {
   try {
@@ -113,7 +87,7 @@ async function read<T>(f: () => Promise<T>): Promise<T | Error> {
 
 /**
  * What exists of the instance and how it stands: its URL, the version deployed and installed, the
- * owner, its resources, and whether Access, mail and @tempra are on. Reads only.
+ * owner, its resources, where sign-in mail comes from, and whether @tempra is on. Reads only.
  */
 export async function status(ctx: Ctx, _args: string[]): Promise<void> {
   const d = deployment(ctx);
@@ -190,32 +164,11 @@ export async function status(ctx: Ctx, _args: string[]): Promise<void> {
   say("KV", kv instanceof Error ? why(kv) : kv ? kv.title : "none yet (the first deploy makes it)");
 
   // Sign-in.
-  if (d.signin === "access") {
-    const host = d.host ?? (url ? new URL(url).host : null);
-    const app = await read(() => accessAppFound(ctx, d, host));
-    say(
-      "Sign-in",
-      app instanceof Error
-        ? `Cloudflare Access; the application ${why(app)}`
-        : app && d.access && (!app.aud || app.aud === d.access.aud)
-          ? `Cloudflare Access (${d.access.team}), ${app.domain}`
-          : app
-            ? "Cloudflare Access: the application exists but the Worker was not deployed with it; run `bun run setup`"
-            : "Cloudflare Access: not set up; run `bun run setup`",
-    );
-  } else {
-    say(
-      "Sign-in",
-      d.mailFrom
-        ? "links mailed by the instance"
-        : "email links, but mail is off: nobody can sign in. Run `bun run mail setup`",
-    );
-  }
   say(
-    "Mail",
-    d.mailFrom
-      ? `on, from ${d.mailFrom}`
-      : `off${d.host ? ": `bun run mail setup` turns it on" : " (workers.dev has no domain to send from)"}`,
+    "Sign-in",
+    d.host && d.mailFrom
+      ? `by email, sent from ${d.mailFrom}`
+      : "by email, which is not set up, so nobody can sign in: run `bun run setup`",
   );
   if (worker) {
     const secrets = await secretNames(ctx, d.name);
@@ -308,7 +261,7 @@ interface Doomed {
 
 /**
  * Deletes the instance from Cloudflare: its Worker (and with it the libraries' Durable Objects),
- * its Access application and policy, Queues, KV namespace, D1 database and R2 bucket, each found
+ * its Queues, KV namespace, D1 database and R2 bucket, each found
  * by the name the instance gives it, nothing else. What has the instance's name but is not its own
  * (ownership.ts: a Worker, database or bucket that fails the test setup applies, a Queue another
  * Worker consumes) is left, and said with why. It first prints exactly what it will delete, then
@@ -351,30 +304,6 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
         await cf(["workers", "delete", d.name, "--force"]);
       },
     });
-  }
-  const host = d.host ?? subdomainHost(worker.url);
-  try {
-    const app = await accessAppFound(ctx, d, host);
-    if (app) {
-      doomed.push({
-        what: `the Access application for ${app.domain || d.name}`,
-        remove: async () => {
-          await cf(["zero-trust", "access", "applications", "delete", app.id, "--force"]);
-        },
-      });
-    }
-    const policy = await accessPolicyFound(ctx, d);
-    if (policy) {
-      doomed.push({
-        what: `the Access policy "${d.name}: sign-in"`,
-        remove: async () => {
-          await cf(["zero-trust", "access", "policies", "delete", policy.id, "--force"]);
-        },
-      });
-    }
-  } catch (e) {
-    // No Zero Trust organization, or no permission to read it: nothing of Access is deleted.
-    if (d.access) note("Access", e);
   }
   try {
     for (const q of await queuesFound(ctx, d)) {
@@ -454,7 +383,7 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
     return;
   }
   ctx.log(
-    `\nThis deletes, for good:\n${doomed.map((x) => `  - ${x.what}`).join("\n")}\n\nIt keeps: the Zero Trust organization and its one-time PIN login, any sending domain and its DNS records, the zone, and this folder.${keptNote}`,
+    `\nThis deletes, for good:\n${doomed.map((x) => `  - ${x.what}`).join("\n")}\n\nIt keeps: the sending domain and its DNS records, the zone, and this folder.${keptNote}`,
   );
   if (dryRun) return;
   const typed = named ?? ctx.ask(`\nType the Worker's name, ${d.name}, to delete all of this:`);
@@ -491,11 +420,6 @@ export async function destroy(ctx: Ctx, args: string[]): Promise<void> {
   ctx.log(
     `\n${d.name} is gone from Cloudflare. tempra.config.json and this folder are yours to delete.`,
   );
-}
-
-/** The workers.dev host from a Worker's URL, or null. */
-function subdomainHost(url: string | undefined): string | null {
-  return url ? new URL(url).host : null;
 }
 
 /** The Workers other than `worker` that consume a Queue. */

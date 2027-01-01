@@ -2,13 +2,15 @@
 /**
  * A real instance, end to end, as a new owner meets it: pack, run the packed create-tempra with
  * the answers as flags (which runs `tempra setup` against a real Cloudflare account), then check
- * the deployed instance (the app, sign-in behind Access, the owner, a page written and read back
+ * the deployed instance (the app, the sign-in page, the owner signing in, a page written and read back
  * through the API, MCP), run setup again (it must change nothing and still work), and destroy it.
  * The instance is destroyed whatever fails. Smoke (smoke.ts) is the same without an account.
  *
- * It creates and deletes a Worker, a D1 database, an R2 bucket, Queues, a KV namespace and an
- * Access application, all named tempra-e2e-<random>, in the account of CLOUDFLARE_ACCOUNT_ID with
- * CLOUDFLARE_API_TOKEN. Nobody signs in, so it takes no Zero Trust seat.
+ * It creates and deletes a Worker, a D1 database, an R2 bucket, Queues and a KV namespace, all named
+ * tempra-e2e-<random>, in the account of CLOUDFLARE_ACCOUNT_ID with CLOUDFLARE_API_TOKEN, on the
+ * address tempra-e2e-<random>.tempra.dev. It touches nothing else on that zone: the landing page
+ * and docs there stay as they are, and the sending domain it names is already onboarded. It sends
+ * no mail.
  *
  *   bun scripts/e2e.ts [--keep]      --keep leaves the instance and its folder for a look
  */
@@ -36,6 +38,9 @@ const instanceDir = join(import.meta.dirname, "..");
 const keep = process.argv.includes("--keep");
 const worker = `tempra-e2e-${crypto.randomUUID().slice(0, 8)}`;
 const email = "e2e@example.com";
+/** The zone the test's address is on, and an address of a domain that already sends mail there. */
+const domain = `${worker}.tempra.dev`;
+const mailFrom = "noreply@mail.tempra.dev";
 const tmp = mkdtempSync(join(tmpdir(), "tempra-e2e-"));
 const folder = join(tmp, worker);
 // CI, so nothing is asked and nothing waits on a terminal.
@@ -92,14 +97,17 @@ try {
   made = true;
   await step(`bun create tempra ${worker}: folder, setup and deploy`, async () => {
     const r =
-      await $`bun ${join(dist, "create-tempra", "index.js")} ${worker} --from ${tarball} --worker ${worker} --domain "" --email ${email} < /dev/null`
+      await $`bun ${join(dist, "create-tempra", "index.js")} ${worker} --from ${tarball} --worker ${worker} --domain ${domain} --email ${email} --mail-from ${mailFrom} < /dev/null`
         .cwd(tmp)
         .env(env)
         .nothrow()
         .quiet();
     const out = r.stdout.toString() + r.stderr.toString();
     expect(r.exitCode === 0, `create-tempra exited ${r.exitCode}:\n${out}`);
-    expect(/Open https:\/\/\S+ and sign in/.test(out), `setup did not end with the URL:\n${out}`);
+    expect(
+      out.includes(`Open https://${domain} and sign in`),
+      `setup did not end with the URL:\n${out}`,
+    );
   });
 
   const url = await step("status reports the instance", async () => {
@@ -110,7 +118,7 @@ try {
       `${worker}-accounts`,
       `${worker}-blobs`,
       email,
-      "Cloudflare Access",
+      `by email, sent from ${mailFrom}`,
     ]) {
       expect(out.includes(want), `status did not say ${JSON.stringify(want)}:\n${out}`);
     }
@@ -120,11 +128,11 @@ try {
   });
 
   await step("the instance answers", async () => {
-    // A new workers.dev hostname can take a little while to resolve everywhere, and for a moment
-    // some requests still get Cloudflare's own 404 after the first 200: three in a row counts.
+    // A new hostname can take a little while to resolve everywhere and get its certificate, and
+    // for a moment some requests can still fail after the first 200: three in a row counts.
     let last = "";
     let good = 0;
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 80; i++) {
       try {
         const r = await visit(`${url}/healthz`);
         good = r.ok ? good + 1 : 0;
@@ -139,9 +147,8 @@ try {
     throw new Error(`${url}/healthz never answered 200: ${last}`);
   });
 
-  // Signed out, the root leads to sign-in: followed by hand, it ends on a page of the instance
-  // or at Cloudflare Access, never at an error. A new workers.dev host can still answer
-  // Cloudflare's own 404 after /healthz came good, so a 404 is tried again from the root, as
+  // Signed out, the root leads to sign-in: followed by hand, it ends on a page of the
+  // instance, never at an error. A new host can still answer Cloudflare's own 404 after /healthz came good, so a 404 is tried again from the root, as
   // the steps around it retry; anything else fails at once.
   await step("the root leads a signed-out visitor to sign-in", async () => {
     const walk = async (): Promise<"done" | string> => {
@@ -150,7 +157,6 @@ try {
         const r = await visit(at, { redirect: "manual" });
         if (r.status >= 300 && r.status < 400) {
           const to = new URL(r.headers.get("location") ?? "", at);
-          if (to.hostname.endsWith(".cloudflareaccess.com")) return "done";
           expect(to.origin === new URL(url).origin, `${at} redirects off the instance, to ${to}`);
           at = to.toString();
           continue;
@@ -171,16 +177,37 @@ try {
     throw new Error(last);
   });
 
-  await step("sign-in is behind Cloudflare Access", async () => {
-    let last = "";
-    for (let i = 0; i < 20; i++) {
-      const r = await visit(`${url}/sign-in/access`, { redirect: "manual" });
-      const to = r.headers.get("location") ?? "";
-      if (r.status === 302 && new URL(to).hostname.endsWith(".cloudflareaccess.com")) return;
-      last = `${r.status} ${to}`;
-      await Bun.sleep(3000);
-    }
-    throw new Error(`/sign-in/access did not redirect to Access: ${last}`);
+  await step("the sign-in page asks for an email, and nothing else", async () => {
+    const r = await visit(`${url}/sign-in`);
+    const html = await r.text();
+    expect(r.ok && html.includes('name="email"'), `/sign-in gave ${r.status} without the form`);
+    expect(!/passkey|cloudflareaccess/i.test(html), "/sign-in offers another way in");
+  });
+
+  await step("sign-in-link signs the owner in, once", async () => {
+    // Refused in CI, where a log could show it: this one goes to nobody's log.
+    const r = await $`bun run sign-in-link < /dev/null`
+      .cwd(folder)
+      .env({ ...env, CI: "" })
+      .nothrow()
+      .quiet();
+    const link = /https:\/\/\S+\/sign-in\/link\?t=([0-9a-f]+)/.exec(r.stdout.toString());
+    if (!link) throw new Error(`sign-in-link printed no link (exit ${r.exitCode})`);
+    const use = () =>
+      visit(`${url}/sign-in/link`, {
+        method: "POST",
+        headers: { Origin: url },
+        body: new URLSearchParams({ t: link[1] ?? "", next: "/" }),
+        redirect: "manual",
+      });
+    const first = await use();
+    const cookie = /^[^;]+/.exec(first.headers.get("set-cookie") ?? "")?.[0] ?? "";
+    expect(first.status === 303 && cookie, `the link gave ${first.status}`);
+    const me = await visit(`${url}/api/v1/account`, { headers: { Cookie: cookie } });
+    const who = await me.text();
+    expect(me.ok && who.includes(email), `signed in, /api/v1/account gave ${me.status}`);
+    const again = await use();
+    expect(again.status === 400, `the link used again gave ${again.status}`);
   });
 
   await step("MCP refuses a call without a token", async () => {
@@ -195,8 +222,8 @@ try {
     expect(r.status === 401, `POST /mcp without a token gave ${r.status}`);
   });
 
-  // What the owner would do signed in (make a library and a token), written as rows: signing in
-  // needs a PIN from a mailbox. The requests after it go through the deployed Worker.
+  // What the owner would do signed in (make a library and a token), written as rows. The
+  // requests after it go through the deployed Worker.
   const dbs = (await cloudflare(`/d1/database?name=${worker}-accounts`)) as {
     name: string;
     uuid: string;
