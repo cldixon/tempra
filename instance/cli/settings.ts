@@ -3,7 +3,7 @@
  * (when the folder has none yet) and `bun create tempra`, which bundles this file.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import type { Signin, TempraFile } from "../../worker/config.ts";
+import type { TempraFile } from "../../worker/config.ts";
 
 export const CONFIG_FILE = "tempra.config.json";
 
@@ -20,9 +20,14 @@ export function workerNameProblem(name: string): string | null {
     : "A Worker name is lowercase letters, digits and dashes, at most 63, not starting or ending with a dash.";
 }
 
-/** Why `domain` is not a hostname, or null when it is one (or blank). */
+/** Why an instance has no business without a domain: what setup says to a blank one. */
+export const DOMAIN_NEEDED =
+  "An instance needs a domain in your Cloudflare account, such as docs.example.com: people sign in by email, and Cloudflare sends it only from a domain of yours.";
+
+/** Why `domain` is not a hostname, or null when it is one. */
 export function domainProblem(domain: string): string | null {
-  return !domain || DOMAIN.test(domain) ? null : "A domain is a hostname such as docs.example.com.";
+  if (!domain) return DOMAIN_NEEDED;
+  return DOMAIN.test(domain) ? null : "A domain is a hostname such as docs.example.com.";
 }
 
 /** A Worker name made from a folder's name, or "tempra". */
@@ -39,15 +44,13 @@ export function workerNameFrom(folder: string): string {
 /** Answers given up front (flags such as `--worker` and `--domain`): those are not asked. */
 export interface Given {
   worker?: string;
-  /** "" means workers.dev. */
   domain?: string;
 }
 
 /**
- * Asks for the Worker's name and an optional custom domain, offering `current` as the defaults
- * and skipping what `given` answers; asks again after an answer that is not valid. Sign-in is
- * Cloudflare Access and is not asked; nor is the render Worker, which is not part of an instance
- * yet, so `render` stays false.
+ * Asks for the Worker's name and its domain, offering `current` as the defaults and skipping what
+ * `given` answers; asks again after an answer that is not valid. The render Worker is not part of
+ * an instance yet, so it is not asked and `render` stays false.
  */
 export function askSettings(
   ask: Ask,
@@ -68,23 +71,18 @@ export function askSettings(
     given.domain ??
     askUntil(
       ask,
-      `Custom domain, on a zone in your Cloudflare account (blank for workers.dev${current.domain ? `, "-" for none` : ""}) [${current.domain ?? ""}]:`,
+      `Domain, in your Cloudflare account, such as docs.example.com${current.domain ? ` [${current.domain}]` : ""}:`,
       current.domain ?? "",
-      (a) => (a === "-" ? null : domainProblem(a.toLowerCase())),
+      (a) => domainProblem(a.toLowerCase()),
     );
-  const lower = domainAnswer.trim().toLowerCase();
-  const domainGivenProblem = given.domain === undefined ? null : domainProblem(lower);
+  const domain = domainAnswer.trim().toLowerCase();
+  const domainGivenProblem = given.domain === undefined ? null : domainProblem(domain);
   if (domainGivenProblem) throw new Error(domainGivenProblem);
-  const domain = lower === "-" ? "" : lower;
-  // Sign-in is Cloudflare Access, which needs no mail. Email links need mail, which
-  // `tempra mail setup --signin email` turns on later; a file that already says it keeps it.
-  const signin: Signin = current.signin ?? "access";
   return {
     ...current,
     worker,
-    domain: domain || null,
+    domain,
     title: current.title ?? "Tempra",
-    signin,
     render: false,
   };
 }
@@ -112,16 +110,7 @@ export function readSettings(path: string): Partial<TempraFile> | null {
 
 /** Writes the settings file at `path`, keys in a fixed order. */
 export function writeSettings(path: string, settings: Partial<TempraFile>): void {
-  const order: (keyof TempraFile)[] = [
-    "worker",
-    "account",
-    "domain",
-    "title",
-    "signin",
-    "access",
-    "mail",
-    "render",
-  ];
+  const order: (keyof TempraFile)[] = ["worker", "account", "domain", "title", "mail", "render"];
   const sorted: Record<string, unknown> = {};
   for (const key of order) if (settings[key] !== undefined) sorted[key] = settings[key];
   for (const [key, value] of Object.entries(settings)) if (!(key in sorted)) sorted[key] = value;

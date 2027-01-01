@@ -25,12 +25,14 @@ try {
   const tarball = readdirSync(dist).find((f) => /^tempra-instance-.+\.tgz$/.test(f));
   if (!tarball) throw new Error("pack made no @tempra/instance tarball");
 
-  // No terminal, so create-tempra takes the defaults and does not offer setup.
-  await $`bun ${join(dist, "create-tempra", "index.js")} my-tempra --from ${join(dist, tarball)} --no-setup < /dev/null`
+  // No terminal, so create-tempra takes the flag and the defaults, and does not offer setup.
+  await $`bun ${join(dist, "create-tempra", "index.js")} my-tempra --domain docs.example.com --from ${join(dist, tarball)} --no-setup < /dev/null`
     .cwd(tmp)
     .env(env);
   const folder = join(tmp, "my-tempra");
-  const out = await $`bun run deploy --dry-run`.cwd(folder).env(env).text();
+  // Setup saves the sending address, which a deploy needs; there is no account to set up here.
+  const mail = { ...env, TEMPRA_MAIL_FROM: "noreply@mail.docs.example.com" };
+  const out = await $`bun run deploy --dry-run`.cwd(folder).env(mail).text();
   for (const want of [
     "env.DB (my-tempra-accounts)",
     "env.BLOBS (my-tempra-blobs)",

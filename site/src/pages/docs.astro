@@ -14,7 +14,7 @@ const sections = [
   { id: "sign-in", title: "Sign in" },
   { id: "invite-people", title: "Invite people" },
   { id: "connect-an-agent", title: "Connect an agent" },
-  { id: "send-mail", title: "Send mail" },
+  { id: "mail", title: "Mail" },
   { id: "update", title: "Update" },
   { id: "deploy-on-push", title: "Deploy on push" },
   { id: "look-after-it", title: "Look after it" },
@@ -37,16 +37,13 @@ bun run secrets set BRUTAL_INGEST_KEY`;
   <ul>
     <li><a href="https://bun.sh">bun</a>.</li>
     <li>
-      A Cloudflare account. Workers Free should be enough for a small team: every Cloudflare
-      product an instance uses is on the free plan, though we have not yet proven it on a fresh
-      free account. Cloudflare asks for a payment method to turn on R2 and Zero Trust and charges
-      nothing for either. On Free, mail goes only to addresses you verify in Cloudflare, and large
-      uploads, imports and exports may hit Free's 10 ms CPU limit; Workers Paid, $5 a month, lifts
-      both.
+      A Cloudflare account on Workers Paid, from $5 a month. People sign in with a link mailed to
+      them, and on Workers Free Cloudflare delivers mail only to addresses verified in your
+      account. Workers Paid includes 3,000 emails a month.
     </li>
     <li>
-      Optionally a domain on a zone in that account. Without one the instance is on
-      {" "}<code>workers.dev</code>.
+      A domain in that account, for the instance's address (<code>docs.example.com</code>, say)
+      and for its mail.
     </li>
   </ul>
 
@@ -54,7 +51,7 @@ bun run secrets set BRUTAL_INGEST_KEY`;
   <pre><code>{CREATE}</code></pre>
   <p>
     That asks for a Worker name, which also names the instance's database, bucket and queues, and
-    an optional domain. It writes the folder <code>my-tempra</code> (your settings in
+    the instance's domain. It writes the folder <code>my-tempra</code> (your settings in
     <code>tempra.config.json</code> and a dependency on <code>@tempra/instance</code>, which holds
     the prebuilt Worker), signs you in to Cloudflare if needed (<code>bunx cf auth login</code>; no
     API token) and runs setup. Setup:
@@ -67,10 +64,9 @@ bun run secrets set BRUTAL_INGEST_KEY`;
     <li>Asks for your email (your Cloudflare login's by default) and makes you the owner.</li>
     <li>Creates the D1 database, the R2 bucket and the Queues.</li>
     <li>
-      Sets up sign-in through Cloudflare Access: a Zero Trust organization if the account has
-      none, and the Access application.
+      Sets your domain up to send mail through Cloudflare Email Sending, DNS records included.
     </li>
-    <li>Deploys, and ends with the URL to open.</li>
+    <li>Deploys, and ends with a link that signs you in the first time.</li>
   </ol>
   <p>
     Run it again any time with <code>bun run setup</code>; it changes nothing that is already
@@ -80,10 +76,14 @@ bun run secrets set BRUTAL_INGEST_KEY`;
 
   <h2 id="sign-in">Sign in</h2>
   <p>
-    Open the URL and sign in with your email: Cloudflare Access mails you a one-time PIN. Access
-    admits only you, the owner, so it mails no one else a PIN and the instance takes one of the 50
-    free Zero Trust seats. Everyone else signs in with a link you send them, then a passkey.
+    Everyone signs in the same way: open the instance, type your email, and use the link or the
+    code it mails you. Only you and the people you invite are sent one.
   </p>
+  <p>
+    If mail ever fails, this prints a one-time link that signs you in as the owner. It needs your
+    Cloudflare login:
+  </p>
+  <pre><code>bun run sign-in-link</code></pre>
   <p>
     If setup was given no email (no terminal, or CI), it prints a one-time setup code instead: open
     <code>/claim</code> on your instance and enter it with your email to become the owner.
@@ -93,9 +93,8 @@ bun run secrets set BRUTAL_INGEST_KEY`;
   <p>
     Open Instance from your avatar's menu and invite an email there, or invite an email to one of
     your libraries (its Settings, Members). An invitation works at once; nothing needs deploying.
-    Each one gives you a sign-in link to send: it signs them in once, within 7 days, then asks
-    them to add a passkey for next time. Someone with no passkey on a device gets a new link from
-    Sign-in link, beside their name.
+    It is mailed to them, and you get a sign-in link to send yourself if you would rather: it
+    signs them in once, within 7 days. After that they sign in with their email.
     By default an invited person works only in the libraries shared with them; the Instance page
     sets who may create libraries.
   </p>
@@ -127,17 +126,13 @@ bun run secrets set BRUTAL_INGEST_KEY`;
     can get it wrong, so tell the people you invite that it is on.
   </p>
 
-  <h2 id="send-mail">Send mail</h2>
+  <h2 id="mail">Mail</h2>
   <p>
-    An instance sends no mail until you turn it on; invitations work without it, since the person
-    simply signs in. With a domain on the instance:
+    Sign-in links, invitations and notifications come from
+    {" "}<code>noreply@mail.&lt;your domain&gt;</code>, which setup turns on. To send from another
+    address on a domain in your account:
   </p>
-  <pre><code>bun run mail setup</code></pre>
-  <p>
-    That onboards a <code>mail.</code> subdomain of your domain for Cloudflare Email Sending, adds
-    its DNS records and deploys. The instance then mails invitations and notifications.
-    <code>--dry-run</code> only says what it would do; <code>bun run mail off</code> stops it.
-  </p>
+  <pre><code>bun run setup --from you@example.com</code></pre>
 
   <h2 id="update">Update</h2>
   <pre><code>bun run update</code></pre>
@@ -166,7 +161,7 @@ bun run secrets set BRUTAL_INGEST_KEY`;
   <ul>
     <li>
       <code>bun run status</code>: what exists in your account, the URL, the version deployed, the
-      owner, and whether sign-in and mail are on. It changes nothing.
+      owner, and the address sign-in mail comes from. It changes nothing.
     </li>
     <li><code>bun run logs</code>: the Worker's live logs.</li>
     <li>

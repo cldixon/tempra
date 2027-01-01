@@ -102,18 +102,6 @@
           "type": "text",
           "value": "30"
         },
-        "SIGNIN": {
-          "type": "text",
-          "value": "email"
-        },
-        "ACCESS_TEAM": {
-          "type": "text",
-          "value": ""
-        },
-        "ACCESS_AUD": {
-          "type": "text",
-          "value": ""
-        },
         "LIBRARY_STORAGE_MB": {
           "type": "text",
           "value": "100"
@@ -294,18 +282,6 @@
         "EXPORT_RETENTION_DAYS": {
           "type": "text",
           "value": "30"
-        },
-        "SIGNIN": {
-          "type": "text",
-          "value": "email"
-        },
-        "ACCESS_TEAM": {
-          "type": "text",
-          "value": ""
-        },
-        "ACCESS_AUD": {
-          "type": "text",
-          "value": ""
         },
         "LIBRARY_STORAGE_MB": {
           "type": "text",
@@ -493,18 +469,6 @@
           "type": "text",
           "value": "30"
         },
-        "SIGNIN": {
-          "type": "text",
-          "value": "email"
-        },
-        "ACCESS_TEAM": {
-          "type": "text",
-          "value": ""
-        },
-        "ACCESS_AUD": {
-          "type": "text",
-          "value": ""
-        },
         "LIBRARY_STORAGE_MB": {
           "type": "text",
           "value": "100"
@@ -682,18 +646,6 @@
         "EXPORT_RETENTION_DAYS": {
           "type": "text",
           "value": "30"
-        },
-        "SIGNIN": {
-          "type": "text",
-          "value": "email"
-        },
-        "ACCESS_TEAM": {
-          "type": "text",
-          "value": ""
-        },
-        "ACCESS_AUD": {
-          "type": "text",
-          "value": ""
         },
         "LIBRARY_STORAGE_MB": {
           "type": "text",

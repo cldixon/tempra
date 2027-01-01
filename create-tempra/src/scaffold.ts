@@ -22,14 +22,14 @@ export interface CreateArgs {
   noSetup: boolean;
   /** --worker and --domain: these are not asked. */
   given: Given;
-  /** --email, passed on to `tempra setup`. */
+  /** --email and --mail-from, passed on to `tempra setup`. */
   email?: string;
+  mailFrom?: string;
 }
 
 /**
- * Reads `bun create tempra [folder] [--worker name] [--domain host] [--email you@…] [--from spec]
- * [--no-setup]`. A flag's value may follow it or come after `=`; `--domain ""` (or a bare
- * `--domain`) means workers.dev, so a run with no terminal keeps the domain it was given.
+ * Reads `bun create tempra [folder] [--worker name] [--domain host] [--email you@…]
+ * [--mail-from address] [--from spec] [--no-setup]`. A flag's value may follow it or come after `=`.
  */
 export function parseArgs(argv: string[]): CreateArgs {
   const args = [...argv];
@@ -37,7 +37,7 @@ export function parseArgs(argv: string[]): CreateArgs {
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
-    const m = arg.match(/^--(worker|domain|email|from)(?:=(.*))?$/);
+    const m = arg.match(/^--(worker|domain|email|mail-from|from)(?:=(.*))?$/);
     if (!m) {
       rest.push(arg);
       continue;
@@ -56,6 +56,7 @@ export function parseArgs(argv: string[]): CreateArgs {
   if (unknown) throw new Error(`Unknown option ${unknown}`);
   if (values.from === "") throw new Error("--from needs a version or a tarball");
   const email = values.email?.trim();
+  const mailFrom = values["mail-from"]?.trim();
   return {
     folder: rest.find((a) => !a.startsWith("--")) ?? "my-tempra",
     ...(values.from !== undefined && { from: values.from }),
@@ -65,11 +66,15 @@ export function parseArgs(argv: string[]): CreateArgs {
       ...(values.domain !== undefined && { domain: values.domain.trim().toLowerCase() }),
     },
     ...(email && { email }),
+    ...(mailFrom && { mailFrom }),
   };
 }
 
-/** `tempra setup`'s arguments: the owner's email when it was given. */
-export const setupArgs = (email?: string) => (email ? ["--email", email] : []);
+/** `tempra setup`'s arguments: the owner's email and the sending address, when they were given. */
+export const setupArgs = ({ email, mailFrom }: Pick<CreateArgs, "email" | "mailFrom">) => [
+  ...(email ? ["--email", email] : []),
+  ...(mailFrom ? ["--from", mailFrom] : []),
+];
 
 /** The folder's files by path, `tempra.config.json` aside (`writeSettings` writes it). */
 export function files(name: string, versions: Versions): Record<string, string> {
@@ -85,10 +90,10 @@ export function files(name: string, versions: Versions): Record<string, string> 
           deploy: "tempra deploy",
           update: "tempra update",
           logs: "tempra logs",
+          "sign-in-link": "tempra sign-in-link",
           mail: "tempra mail",
           dev: "tempra dev",
           secrets: "tempra secrets",
-          access: "tempra access",
           ci: "tempra ci",
           destroy: "tempra destroy",
         },
@@ -128,10 +133,10 @@ export const DEPLOY_WORKFLOW = `name: Deploy
 
 # Deploys this Tempra instance on every push to main with the repository secret
 # CLOUDFLARE_API_TOKEN. \`bun run ci\` makes the token (Workers, KV, R2, D1 and Queues on this
-# account, Workers Routes on the instance's zone; no Access permissions: a deploy never calls
-# Access) and sets it with gh. The account is "account" in tempra.config.json, which
+# account, Workers Routes on the instance's zone; no email permissions: a deploy never changes
+# how mail is sent) and sets it with gh. The account is "account" in tempra.config.json, which
 # setup and \`bun run ci\` write. Without the token it skips with a notice. The token is given to the
-# deploy step only. \`tempra deploy\` never prints a setup code.
+# deploy step only. \`tempra deploy\` never prints a setup code or a sign-in link.
 on:
   push:
     branches: [main]
@@ -178,31 +183,42 @@ write over MCP and people read and comment on. It runs in your own Cloudflare ac
 are in \`tempra.config.json\`; the code comes from
 [\`@tempra/instance\`](https://www.npmjs.com/package/@tempra/instance).
 
+## What it needs
+
+- **A domain in your Cloudflare account**, for the instance's address and for sign-in email.
+- **Workers Paid** (from $5 a month). On Workers Free, Cloudflare delivers email only to addresses
+  verified in your account, so the people you invite could not sign in.
+
 ## Start
 
 \`bun run setup\` does everything, and is safe to run again. It signs in with your Cloudflare
 login (\`bunx cf auth login\`; no API token), checks the account and lists anything missing with the
-link that fixes it, then says what it will create: the database, bucket and queues, a Zero Trust
-organization if the account has none, the Access application for sign-in, and the Worker. It asks
-for your email (your Cloudflare login's by default) and makes you the owner. When it ends, open the
-URL it prints and sign in with that email: Cloudflare mails you a one-time PIN.
+link that fixes it, then says what it will create: the database, bucket and queues, the domain's
+email sending (with its DNS records), and the Worker. It asks for your email (your Cloudflare
+login's by default) and makes you the owner. It ends with a link that signs you in the first time.
 
-**Invite people** from Instance, in your account's menu in the app. Access admits only you; each
-invitation gives you a link to send, which signs them in once and asks them to add a passkey for
-next time. An invitation works at once.
+**Sign in** at the instance's address with your email: it mails you a link and a code. Only you and
+the people you invite can.
+
+**Invite people** from Instance, in your account's menu in the app. An invitation works at once: it
+is mailed to them, and you get a link to send them yourself if you would rather. After that they
+sign in with their email, as you do.
+
+**Email not arriving?** \`bun run sign-in-link\` prints a one-time link that signs you in as the
+owner. It works only for someone signed in to your Cloudflare account.
 
 ## Commands
 
 | Command                         | What it does                                                               |
 | ------------------------------- | -------------------------------------------------------------------------- |
 | \`bun run setup\`                 | Check the account, create what is missing, make you the owner, and deploy  |
-| \`bun run status\`                | What exists, the URL, the version running, the owner, Access and mail      |
+| \`bun run status\`                | What exists, the URL, the version running, the owner, and sign-in          |
 | \`bun run deploy\`                | Apply the database migrations and deploy                                   |
 | \`bun run update\`                | Move to the latest \`@tempra/instance\` and deploy it                        |
 | \`bun run logs\`                  | The Worker's live logs                                                     |
-| \`bun run mail setup\`            | Send mail from your domain: invitations, notifications                    |
+| \`bun run sign-in-link\`          | A one-time sign-in link for the owner, for when email does not arrive      |
+| \`bun run mail setup\`            | Correct the domain's email sending, or change its address (\`--from\`)      |
 | \`bun run secrets set NAME\`      | Set a secret: \`ANTHROPIC_API_KEY\` turns on @tempra; \`BRUTAL_URL\` and \`BRUTAL_INGEST_KEY\`, agent feedback |
-| \`bun run access setup\`          | Make or correct the Access application for sign-in (setup does it too)     |
 | \`bun run ci\`                    | Make the API token for deploy-on-push and store it as a repository secret  |
 | \`bun run dev\`                   | Run it locally on http://localhost:8787                                    |
 | \`bun run destroy\`               | Delete the instance from Cloudflare, after listing what goes               |
@@ -210,10 +226,9 @@ next time. An invitation works at once.
 **No terminal?** \`bun run setup --email you@example.com\` answers the question. Without an email it
 prints a one-time setup code instead: open \`/claim\` on your instance and enter it with your email.
 
-**Mail (optional).** An instance on its own domain can send mail: \`bun run mail setup\` onboards the
-domain for Cloudflare Email Sending, adds its DNS records and deploys (\`--from\` picks the address;
-\`--signin email\` signs people in with mailed links instead of Access). On workers.dev there is no
-domain to send from. On Workers Free, Cloudflare delivers only to addresses verified in your account.
+**Mail.** Sign-in links, invitations and notifications come from \`noreply@mail.<your domain>\`,
+through Cloudflare Email Sending. \`bun run setup --from you@example.com\` picks another address on a
+domain in your account. Workers Paid includes 3,000 emails a month.
 
 **Update Tempra:** \`bun run update\`, then commit \`package.json\` and \`bun.lock\`.
 
@@ -227,7 +242,7 @@ with the permissions filled in, reads the token without showing it, and sets the
 access, so it is committed with the other settings. \`CLOUDFLARE_ACCOUNT_ID\`, when set, wins over it.
 
 **The end.** \`bun run destroy\` lists everything of the instance in your account (its Worker with
-every library, database, bucket, queues, KV namespace and Access application), asks you to type the
+every library, database, bucket, queues and KV namespace), asks you to type the
 Worker's name, and deletes them. It touches nothing else, and leaves anything with its names that is
 not the instance's own (another Worker, database or bucket), saying which and why.
 `;

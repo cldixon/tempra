@@ -19,8 +19,7 @@ export type Outcome = "invited" | "already" | "bad_email" | "mail_failed" | "no_
 
 /**
  * An invitation link (TEMPRA-287, TEMPRA-327): a sign-in link of its own kind (single use,
- * INVITATION_DAYS long, no code; `Sessions.createInvitationLink`) that signs the email in and then
- * offers a passkey. The owner copies it from the Instance page; where there is mail it is mailed
+ * INVITATION_DAYS long, no code; `Sessions.createInvitationLink`) that signs the email in. The owner copies it from the Instance page; where there is mail it is mailed
  * too. Also how the owner gives someone with an account a new way in.
  */
 export async function invitationLink(

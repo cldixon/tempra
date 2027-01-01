@@ -1,6 +1,9 @@
+import type { SQLQueryBindings } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { createOwnerLink, OWNER_LINK_MINUTES, type Sql } from "../src/claim-owner";
 import {
   CODE_TRIES,
+  LINKS_PER_EMAIL_AND_IP_HOUR,
   LINKS_PER_EMAIL_HOUR,
   newCode,
   normalizeCode,
@@ -238,9 +241,57 @@ describe("magic-link sign-in (v2 spec: Accounts and sign-in)", () => {
   test("too many links: the same answer, but no more email", async () => {
     const s = setup();
     invite(s, "x@y.z");
-    for (let i = 0; i < LINKS_PER_EMAIL_HOUR; i++) expect(await askLink(s, "x@y.z")).not.toBeNull();
+    for (let i = 0; i < LINKS_PER_EMAIL_AND_IP_HOUR; i++)
+      expect(await askLink(s, "x@y.z")).not.toBeNull();
     expect(await askLink(s, "x@y.z")).toBeNull();
-    expect(s.outbox).toHaveLength(LINKS_PER_EMAIL_HOUR);
+    expect(s.outbox).toHaveLength(LINKS_PER_EMAIL_AND_IP_HOUR);
+  });
+
+  test("someone else asking for links to an address does not use up its owner's own", async () => {
+    const s = setup();
+    invite(s, "x@y.z");
+    const ask = async (ip: string) => {
+      const sent = s.outbox.length;
+      await s.anon.request("/sign-in", {
+        method: "POST",
+        headers: { Origin: ORIGIN, "CF-Connecting-IP": ip },
+        body: form({ email: "x@y.z", next: "/" }),
+      });
+      await s.settled();
+      return s.outbox.length > sent;
+    };
+    for (let i = 0; i < LINKS_PER_EMAIL_AND_IP_HOUR; i++) expect(await ask("192.0.2.1")).toBe(true);
+    expect(await ask("192.0.2.1")).toBe(false);
+    expect(await ask("192.0.2.2")).toBe(true);
+    // One address still gets only so many in all, however many ask.
+    let n = LINKS_PER_EMAIL_AND_IP_HOUR + 1;
+    for (let i = 3; i < 40; i++) if (await ask(`192.0.2.${i}`)) n++;
+    expect(n).toBe(LINKS_PER_EMAIL_HOUR);
+  });
+
+  test("the owner's link from the command line signs the owner in, once and for an hour", async () => {
+    const s = setup();
+    const sql: Sql = {
+      all: async <T>(q: string, params: unknown[]) =>
+        s.db.query(q).all(...(params as SQLQueryBindings[])) as T[],
+      run: async (q, params) => s.db.query(q).run(...(params as SQLQueryBindings[])).changes,
+    };
+    const made = await createOwnerLink(sql);
+    const t = made?.secret ?? "";
+    expect(JSON.stringify(s.db.query("SELECT * FROM sign_in_links").all())).not.toContain(t);
+    const page = await s.anon.request(`/sign-in/link?t=${t}`);
+    expect(await page.text()).toContain(made?.email ?? "?");
+    const r = await post(s, "/sign-in/link", { t, next: "/" });
+    expect(r.status).toBe(303);
+    const secret = new RegExp(`${SESSION_COOKIE}=([^;]+)`).exec(
+      r.headers.get("Set-Cookie") ?? "",
+    )?.[1];
+    const account = await s.anon.request("/api/v1/account", { headers: withSession(secret ?? "") });
+    expect(await account.json()).toMatchObject({ email: made?.email });
+    expect((await post(s, "/sign-in/link", { t, next: "/" })).status).toBe(400);
+
+    const late = await createOwnerLink(sql, () => Date.now() - (OWNER_LINK_MINUTES + 1) * 60_000);
+    expect((await post(s, "/sign-in/link", { t: late?.secret ?? "", next: "/" })).status).toBe(400);
   });
 
   test("sign out, and sign out everywhere", async () => {

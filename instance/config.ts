@@ -13,7 +13,6 @@ import { defineTempra as defineWorker, loadTempraConfig } from "../worker/config
  */
 
 export {
-  type AccessSettings,
   CONFIG_FILE,
   configPath,
   type Deployment,
@@ -22,7 +21,6 @@ export {
   type MailSettings,
   readConfigFile,
   resolveDeployment,
-  type Signin,
   type TempraFile,
 } from "../worker/config.ts";
 

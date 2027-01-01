@@ -389,7 +389,6 @@ describe("an instance from tempra.config.json", () => {
       worker: "acme-docs",
       domain: "docs.acme.example",
       title: "Acme",
-      signin: "email",
       render: true,
     });
     const settings = loadTempraConfig(dir, {
@@ -397,7 +396,6 @@ describe("an instance from tempra.config.json", () => {
         TEMPRA_WORKER: "acme-ci",
         TEMPRA_DOMAIN: "",
         TEMPRA_TITLE: "Acme CI",
-        TEMPRA_SIGNIN: "access",
         TEMPRA_RENDER: "false",
       },
     });
@@ -405,13 +403,11 @@ describe("an instance from tempra.config.json", () => {
       worker: "acme-ci",
       domain: null,
       title: "Acme CI",
-      signin: "access",
       render: false,
     });
     expect(resolveDeployment(settings)).toMatchObject({
       name: "acme-ci",
       title: "Acme CI",
-      signin: "access",
       renders: false,
     });
     expect(resolveDeployment(settings).host).toBeUndefined();
@@ -429,11 +425,19 @@ describe("an instance from tempra.config.json", () => {
 
   test("bad settings are refused", () => {
     expect(() => resolveDeployment({ worker: "Not_A_Worker" })).toThrow(/Not a Worker name/);
-    expect(() => resolveDeployment({ worker: "ok", signin: "magic" as never })).toThrow(/signin/);
     const dir = dirWith({ worker: "ok" });
     expect(() => loadTempraConfig(dir, { env: { TEMPRA_RENDER: "maybe" } })).toThrow(
       /TEMPRA_RENDER/,
     );
+  });
+
+  // TEMPRA-337: email is the one way in; settings written for Cloudflare Access are ignored.
+  test("an older file's signin and access change nothing of the deployment", () => {
+    const old = { signin: "access", access: { team: "acme", aud: "a1b2" } };
+    const settings = { worker: "acme-docs", domain: "docs.acme.example" };
+    expect(
+      resolveDeployment(loadTempraConfig(dirWith({ ...settings, ...old }), { env: {} })),
+    ).toEqual(resolveDeployment(settings));
   });
 
   test("the example file loads", () => {
@@ -459,82 +463,6 @@ describe("an instance from tempra.config.json", () => {
     ).worker) as unknown as Built;
     expect(local.name).toBe("tempra");
     expect(local.domains).toEqual([]);
-  });
-});
-
-// TEMPRA-246: how an instance signs in, bound as text vars for src/access-signin.ts.
-describe("sign-in through Cloudflare Access, from settings", () => {
-  type Env = Record<string, { value?: string }>;
-  async function env(settings: TempraSettings): Promise<Env> {
-    return (
-      (await (
-        await defineTempra(settings)({ isPreview: false } as never)
-      ).worker) as {
-        env: Env;
-      }
-    ).env;
-  }
-  const AUD = "a1b2c3d4e5f6";
-
-  test("access: the mode, the team as a full domain and the audience tag", async () => {
-    for (const team of ["acme", "acme.cloudflareaccess.com", " ACME.cloudflareaccess.com "]) {
-      const e = await env({ worker: "acme-docs", signin: "access", access: { team, aud: AUD } });
-      expect(e.SIGNIN?.value).toBe("access");
-      expect(e.ACCESS_TEAM?.value).toBe("acme.cloudflareaccess.com");
-      expect(e.ACCESS_AUD?.value).toBe(AUD);
-    }
-  });
-
-  test("email, or nothing said: email links, and no application", async () => {
-    for (const s of [{ worker: "acme-docs" }, { worker: "acme-docs", signin: "email" as const }]) {
-      const e = await env(s);
-      expect([e.SIGNIN?.value, e.ACCESS_TEAM?.value, e.ACCESS_AUD?.value]).toEqual([
-        "email",
-        "",
-        "",
-      ]);
-    }
-  });
-
-  test("the operator's deployments sign in by email", async () => {
-    for (const mode of [undefined, "production", "staging"]) {
-      const w = (await (await config({ isPreview: false, mode } as never)).worker) as { env: Env };
-      expect(w.env.SIGNIN?.value).toBe("email");
-      expect(w.env.ACCESS_TEAM?.value).toBe("");
-    }
-    expect(previewDeployment("7").signin).toBe("email");
-  });
-
-  test("the file's access, and TEMPRA_ACCESS_* over it field by field", () => {
-    const dir = dirWith({
-      worker: "acme-docs",
-      signin: "access",
-      access: { team: "acme", aud: "fromfile" },
-    });
-    expect(loadTempraConfig(dir, { env: {} }).access).toEqual({ team: "acme", aud: "fromfile" });
-    const ci = loadTempraConfig(dir, { env: { TEMPRA_ACCESS_AUD: AUD } });
-    expect(resolveDeployment(ci).access).toEqual({ team: "acme.cloudflareaccess.com", aud: AUD });
-    const fresh = loadTempraConfig(dirWith({ worker: "x" }), {
-      env: { TEMPRA_SIGNIN: "access", TEMPRA_ACCESS_TEAM: "acme", TEMPRA_ACCESS_AUD: AUD },
-    });
-    expect(resolveDeployment(fresh)).toMatchObject({
-      signin: "access",
-      access: { team: "acme.cloudflareaccess.com", aud: AUD },
-    });
-    // Both cleared: no application.
-    const cleared = loadTempraConfig(dir, {
-      env: { TEMPRA_ACCESS_TEAM: "", TEMPRA_ACCESS_AUD: "" },
-    });
-    expect(resolveDeployment(cleared).access).toBeUndefined();
-  });
-
-  test("a bad team or audience tag is refused", () => {
-    expect(() =>
-      resolveDeployment({ worker: "x", access: { team: "https://acme.example", aud: AUD } }),
-    ).toThrow(/access.team/);
-    expect(() => resolveDeployment({ worker: "x", access: { team: "acme", aud: "" } })).toThrow(
-      /access.aud/,
-    );
   });
 });
 

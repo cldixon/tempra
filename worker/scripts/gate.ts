@@ -5571,123 +5571,6 @@ async function privateToStrangers(): Promise<string[]> {
 }
 
 /**
- * Sign-in through Cloudflare Access (TEMPRA-246). With email sign-in the Access path is a 404.
- * Then the same instance again with SIGNIN=access in its .dev.vars: `/sign-in` offers a passkey
- * and links the owner to the Access path (TEMPRA-327); a sign-in link the owner makes signs an
- * invited person in and asks for a passkey; at the Access path, where local dev's form stands in
- * for Access, an account the owner brought in is signed in, a stranger is told the email has no invitation, and signing out ends the
- * session. Stops the gate's first cf dev, so it runs last.
- */
-async function accessSignIn(): Promise<string[]> {
-  const problems: string[] = [];
-  const ACCESS = "/sign-in/access";
-  const off = await fetch(`${base}${ACCESS}`, { redirect: "manual" });
-  if (off.status !== 404) problems.push(`with email sign-in, ${ACCESS} answers ${off.status}`);
-  problems.push(...(await privateToStrangers()));
-  problems.push(...(await bringIn("access@localhost", false)));
-
-  stopDev();
-  await dev.exited;
-  writeFileSync(
-    join(project, ".dev.vars"),
-    `DEV_SIGNIN=1\nSETUP_CODE=${SETUP_CODE}\nAGENT_MODEL=fake\nSIGNIN=access\n`,
-  );
-  const again = Bun.spawn(["bunx", "cf", "dev", "--port", String(port)], {
-    detached: true,
-    cwd: project,
-    env: { ...process.env, CF_SEND_TELEMETRY: "false", CI: "1" },
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  try {
-    await waitForHealth();
-    // The sign-in page offers a passkey, and the owner's way in through Access (TEMPRA-327).
-    const sent = await fetch(`${base}/sign-in?next=%2Fagents`, { redirect: "manual" });
-    const page = await sent.text();
-    if (
-      sent.status !== 200 ||
-      !page.includes('id="passkey-sign-in"') ||
-      !page.includes(`href="${ACCESS}?next=%2Fagents"`) ||
-      !(sent.headers.get("Content-Security-Policy") ?? "").includes("script-src 'self'")
-    ) {
-      problems.push(`/sign-in in access mode: ${sent.status}, not the passkey page`);
-    }
-    const script = await fetch(`${base}/sign-in/passkey.js`);
-    if (script.status !== 200 || !(await script.text()).includes("passkey-sign-in")) {
-      problems.push(`/sign-in/passkey.js: ${script.status}`);
-    }
-    // Someone else comes in by a sign-in link the owner made, and is asked for a passkey.
-    const made = await apiAs(devCookie, "/api/v1/instance/people/access/link", "POST", {});
-    const { link } = (await made.json().catch(() => ({}))) as { link?: string };
-    const t = link ? (new URL(link).searchParams.get("t") ?? "") : "";
-    const used = await fetch(`${base}/sign-in/link`, {
-      method: "POST",
-      headers: { Origin: base },
-      body: new URLSearchParams({ t, next: "/agents" }),
-      redirect: "manual",
-    });
-    if (
-      made.status !== 201 ||
-      used.status !== 303 ||
-      used.headers.get("Location") !== "/sign-in/passkey/new?next=%2Fagents"
-    ) {
-      problems.push(
-        `a sign-in link in access mode: ${made.status}, then ${used.status} to ${used.headers.get("Location")}`,
-      );
-    }
-    const form = await fetch(`${base}${ACCESS}?next=%2Fagents`, { redirect: "manual" });
-    if (form.status !== 200 || !(await form.text()).includes(`action="${ACCESS}"`)) {
-      problems.push(`${ACCESS} on loopback without a token: ${form.status}, no dev form`);
-    }
-    const enter = (email: string) =>
-      fetch(`${base}${ACCESS}`, {
-        method: "POST",
-        headers: { Origin: base },
-        body: new URLSearchParams({ email, next: "/agents" }),
-        redirect: "manual",
-      });
-    const invited = await enter("access@localhost");
-    const sessionOf = (r: Response) =>
-      r.headers
-        .getSetCookie()
-        .find((c) => c.startsWith("__Host-tempra_session="))
-        ?.split(";")[0] ?? "";
-    const cookie = sessionOf(invited);
-    if (invited.status !== 303 || invited.headers.get("Location") !== "/agents" || !cookie) {
-      problems.push(`an invited person through the Access path: ${invited.status}`);
-    } else {
-      const me = (await (await apiAs(cookie, "/api/v1/me")).json()) as { handle?: string };
-      if (me.handle !== "access") problems.push(`signed in as ${JSON.stringify(me)}`);
-      const out = await fetch(`${base}/sign-out`, {
-        method: "POST",
-        headers: { Origin: base, Cookie: cookie },
-        redirect: "manual",
-      });
-      if (out.status !== 303) problems.push(`/sign-out in access mode: ${out.status}`);
-      const after = await apiAs(cookie, "/api/v1/me");
-      if (after.status !== 401) problems.push(`the session after sign-out: ${after.status}`);
-    }
-    const stranger = await enter("nobody@localhost");
-    const said = await stranger.text();
-    if (stranger.status !== 403 || !said.includes("has no invitation to this private Tempra")) {
-      problems.push(`a stranger through the Access path: ${stranger.status}`);
-    }
-    if (said.includes("dev@localhost") || said.includes("access@localhost")) {
-      problems.push("a stranger's refusal names someone on the instance");
-    }
-    if (sessionOf(stranger)) problems.push("a stranger was given a session");
-  } finally {
-    try {
-      process.kill(-again.pid, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-    await again.exited;
-  }
-  return problems;
-}
-
-/**
  * Two accounts cannot see each other (v2 spec: Tenancy): a second person, brought in by the
  * owner's invitation (TEMPRA-244), may create a library only once the owner allows it, creates
  * one with a name the first already uses, and neither reaches the other's.
@@ -6297,7 +6180,6 @@ async function instanceSettings(): Promise<string[]> {
       await page.waitForURL(`${base}/instance`, { timeout: 15_000 });
       await page.getByRole("heading", { level: 2, name: "People" }).waitFor({ timeout: 15_000 });
       await page.getByRole("heading", { level: 2, name: "Instance" }).waitFor();
-      await page.getByText("Sign-in: Email links").waitFor();
       // The sidebar of the settings names it too.
       await page.locator(".ws-sidebar").getByRole("link", { name: "Instance" }).waitFor();
     });
@@ -6611,13 +6493,12 @@ try {
   );
   for (const p of cap) console.log(`  - ${p}`);
   if (cap.length > 0) failed = true;
-  // Restarts cf dev with SIGNIN=access: nothing runs against the first one after this.
-  const access = await accessSignIn().catch((e) => [String(e)]);
+  const closed = await privateToStrangers().catch((e) => [String(e)]);
   console.log(
-    `${access.length === 0 ? "PASS" : "FAIL"} sign-in through the Access path: the invited come in, a stranger does not`,
+    `${closed.length === 0 ? "PASS" : "FAIL"} the instance is private: a stranger sees only the sign-in page`,
   );
-  for (const p of access) console.log(`  - ${p}`);
-  if (access.length > 0) failed = true;
+  for (const p of closed) console.log(`  - ${p}`);
+  if (closed.length > 0) failed = true;
 } catch (e) {
   failed = true;
   console.error(e);

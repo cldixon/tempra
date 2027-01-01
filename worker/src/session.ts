@@ -15,8 +15,13 @@ export const SESSION_MAX_DAYS = 90;
 export const LINK_MINUTES = 15;
 /** How long the invitation's sign-in link (TEMPRA-287) works. */
 export const INVITATION_DAYS = 7;
-/** Sign-in emails per address, and per IP, in any hour. */
-export const LINKS_PER_EMAIL_HOUR = 5;
+/**
+ * Sign-in emails in any hour: to one address asked for from one IP, to one address in all, and
+ * from one IP. The first is the one people meet; it counts who is asking, so a stranger who knows
+ * an address cannot use up its owner's own requests from elsewhere.
+ */
+export const LINKS_PER_EMAIL_AND_IP_HOUR = 5;
+export const LINKS_PER_EMAIL_HOUR = 20;
 export const LINKS_PER_IP_HOUR = 20;
 /** Wrong codes against an email's live links before their codes stop working (the links do not). */
 export const CODE_TRIES = 5;
@@ -253,10 +258,14 @@ export function d1Sessions(
         .prepare(
           `SELECT (SELECT COUNT(*) FROM sign_in_links
                    WHERE email = ?1 AND created > ?2 AND purpose <> 'invitation') AS by_email,
+                  (SELECT COUNT(*) FROM sign_in_links
+                   WHERE email = ?1 AND created > ?2 AND purpose <> 'invitation'
+                     AND COALESCE(ip, '') = ?3) AS by_both,
                   (SELECT COUNT(*) FROM sign_in_links WHERE ip = ?3 AND created > ?2) AS by_ip`,
         )
         .bind(email, hourAgo, ip ?? "")
-        .first<{ by_email: number; by_ip: number }>();
+        .first<{ by_email: number; by_both: number; by_ip: number }>();
+      if ((counts?.by_both ?? 0) >= LINKS_PER_EMAIL_AND_IP_HOUR) return null;
       if ((counts?.by_email ?? 0) >= LINKS_PER_EMAIL_HOUR) return null;
       if (ip && (counts?.by_ip ?? 0) >= LINKS_PER_IP_HOUR) return null;
       const secret = newSecret();

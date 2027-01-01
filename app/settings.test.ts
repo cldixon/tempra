@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import AccountMenu from "./src/AccountMenu.svelte";
 import AccountSettingsSidebar from "./src/AccountSettingsSidebar.svelte";
 import { cache } from "./src/api";
@@ -16,6 +16,10 @@ import { exportLabel, memberInvitedWords, restoreTime, versionAt } from "./src/p
 import Welcome from "./src/pages/Welcome.svelte";
 import { Urls } from "./src/urls";
 import { draw, settle } from "./test/dom";
+
+// Dates are drawn without a year only in their own year, so "now" stays in the fixtures' year.
+beforeAll(() => setSystemTime(new Date("2026-12-15T12:00:00Z")));
+afterAll(() => setSystemTime());
 
 /** Answers the app's API calls from a table of paths, as the server would. */
 function serve(answers: Record<string, unknown>) {
@@ -240,7 +244,6 @@ describe("the Account page and mail (TEMPRA-245)", () => {
     actor: "human:ann",
     theme: "system",
     sessions: [],
-    passkeys: [],
     usage: { libraries: 1, tokens: 0 },
     limits: { libraries: 10, tokens: 20 },
   };
@@ -281,63 +284,6 @@ describe("the Account page and mail (TEMPRA-245)", () => {
   });
 });
 
-describe("the Account page's passkeys (TEMPRA-327)", () => {
-  const ACCOUNT = {
-    email: "bob@example.com",
-    handle: "bob",
-    name: null,
-    actor: "human:bob",
-    theme: "system",
-    sessions: [],
-    usage: { libraries: 0, tokens: 0 },
-    limits: { libraries: 10, tokens: 20 },
-    mail: false,
-    owner: false,
-  };
-
-  test("none yet: a word on what one is, and a link to add one", async () => {
-    cache.drop("account");
-    restore = serve({ "/api/v1/account": { ...ACCOUNT, passkeys: [] } });
-    const { host } = draw(Account, { done: null });
-    await settle(10);
-    expect(host.querySelector("h2#passkeys")?.textContent).toBe("Passkeys");
-    expect(host.querySelector("#passkeys + p")?.textContent?.trim()).toContain(
-      "A passkey signs you in without a link",
-    );
-    const add = [...host.querySelectorAll("a.button")].find(
-      (a) => a.textContent === "Add a passkey",
-    );
-    expect(add?.getAttribute("href")).toBe("/sign-in/passkey/new?next=%2Faccount%23passkeys");
-  });
-
-  test("each passkey with when it was added and used; removing one asks first", async () => {
-    cache.drop("account");
-    restore = serve({
-      "/api/v1/account": {
-        ...ACCOUNT,
-        passkeys: [
-          { id: "k1", name: "iCloud Keychain", created: "2026-12-01T00:00:00Z", last_used: null },
-        ],
-      },
-    });
-    const { host } = draw(Account, { done: null });
-    await settle(10);
-    const row = [...host.querySelectorAll("table.list tbody tr")].find((tr) =>
-      text(tr).includes("iCloud Keychain"),
-    );
-    expect(row).toBeDefined();
-    expect(text(row as Element)).toContain("never");
-    const remove = [...(row as Element).querySelectorAll("button")].find(
-      (b) => b.textContent === "Remove…",
-    );
-    remove?.click();
-    await settle();
-    const dialog = document.querySelector("dialog");
-    expect(dialog?.querySelector("h2")?.textContent).toBe("Remove this passkey?");
-    expect(text(dialog as Element)).toContain("It no longer signs you in here.");
-  });
-});
-
 describe("the account's Limits section", () => {
   test("usage against the instance's limits, or the usage alone with no limit", async () => {
     cache.drop("account-limits");
@@ -371,7 +317,6 @@ describe("the account's Limits section", () => {
 describe("the instance's settings (TEMPRA-323)", () => {
   const INSTANCE = {
     "/api/v1/instance": {
-      signin: "email",
       agent: { on: true, daily_usd: 5 },
       limits: {
         libraries: { value: 10, default: 10, set: false },
@@ -494,7 +439,6 @@ describe("the instance's settings (TEMPRA-323)", () => {
       ...INSTANCE,
       "/api/v1/instance": {
         ...INSTANCE["/api/v1/instance"],
-        signin: "access",
         agent: { on: false, daily_usd: 5 },
       },
     });
@@ -508,7 +452,6 @@ describe("the instance's settings (TEMPRA-323)", () => {
     ]);
     expect(host.querySelector("ul.parts")).toBeNull();
     expect(host.querySelector("table.activity")).not.toBeNull();
-    expect(text(host)).toContain("Sign-in: Cloudflare Access");
     expect(text(host)).toContain("@tempra: off");
   });
 

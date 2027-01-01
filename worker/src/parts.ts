@@ -77,7 +77,7 @@ export function instanceParts(env: Env): Part[] {
       detail: pick(
         email,
         "Sign-in links, invitations and notifications are mailed.",
-        "No mail is sent: invitations are links you copy, and notifications stay in the bell.",
+        "No mail is sent, so nobody can ask for a sign-in link. Run `bun run mail setup`.",
       ),
     },
     {

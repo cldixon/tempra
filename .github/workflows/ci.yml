@@ -111,8 +111,8 @@ jobs:
       - run: bun run --cwd instance smoke
 
   # A real instance, end to end (instance/scripts/e2e.ts): the packed create-tempra with its
-  # answers as flags sets up and deploys tempra-e2e-<random> in the Cloudflare account, the test
-  # uses it (the app, Access, a page through the API, MCP), runs setup again and destroys it; it
+  # answers as flags sets up and deploys tempra-e2e-<random> in the Cloudflare account, at
+  # tempra-e2e-<random>.tempra.dev, the test uses it (the app, sign-in, a page through the API, MCP), runs setup again and destroys it; it
   # is destroyed whatever fails. Not for forks: their runs get no secrets. One at a time, so two
   # runs never crowd the account's limits.
   e2e:

@@ -14,7 +14,6 @@ import {
   page,
 } from "./oauth/pages";
 import { fromThisSite } from "./origin";
-import { afterLink, PASSKEY_HEADERS, passkeyButton } from "./passkey-signin";
 import {
   clearedSessionCookie,
   LINK_MINUTES,
@@ -179,7 +178,7 @@ export const PRIVATE_LEAD =
   "This is a private Tempra instance. Access is by invitation from its owner.";
 
 /**
- * The refusal once a stranger has proved an email (here and access-signin.ts): only that the
+ * The refusal once an email is proved that is no longer invited: only that the
  * email has no invitation, and where invitations come from; never who that is.
  */
 export const NOT_INVITED = {
@@ -197,27 +196,7 @@ ${err}<form method="post" action="/sign-in" class="stack">
 <input type="hidden" name="next" value="${esc(next)}">
 <label class="field">Email
 <input id="email" name="email" type="text" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" required autofocus value="${esc(opts.email ?? "")}"${invalid("email-error", !!opts.error)}></label>
-<p><button class="primary" type="submit">Continue</button></p></form>
-<p class="public-aside">Added a passkey before? Use it instead.</p>
-${passkeyButton(next, false)}`;
-}
-
-/**
- * The sign-in page where Access is the owner's alone (TEMPRA-327): everyone else signs in with a
- * passkey, or with a link the owner made for them; the owner goes on through Access.
- */
-export function passkeySignInPage(next: string, accessPath: string): Response {
-  const toAccess = next === "/" ? accessPath : `${accessPath}?next=${encodeURIComponent(next)}`;
-  return html(
-    `<h1>${SIGN_IN_TITLE}</h1>
-<p class="public-lead">${PRIVATE_LEAD}</p>
-${passkeyButton(next)}
-<p class="public-aside">No passkey on this device? Ask the instance's owner for a sign-in link.</p>
-<p class="public-aside">The owner signs in <a href="${esc(toAccess)}">with Cloudflare Access</a>.</p>`,
-    200,
-    PASSKEY_HEADERS,
-    SIGN_IN_TITLE,
-  );
+<p><button class="primary" type="submit">Continue</button></p></form>`;
 }
 
 const notSetUp = () =>
@@ -331,14 +310,7 @@ const couldNotSend = (back: string) =>
  * After a link or a code was used up: checked again (an invite may have been withdrawn since it
  * was sent), the account made the first time, and a session started.
  */
-async function finishSignIn(
-  c: C,
-  d: Deps,
-  email: string,
-  next: string,
-  /** The link was one the owner made: someone with no passkey is offered one next (TEMPRA-327). */
-  offerPasskey = false,
-): Promise<Response> {
+async function finishSignIn(c: C, d: Deps, email: string, next: string): Promise<Response> {
   if (!(await d.accounts.mayJoin(email))) {
     return html(
       messageBody(NOT_INVITED.title, NOT_INVITED.message(email), {
@@ -352,10 +324,9 @@ async function finishSignIn(
   }
   const user = await d.accounts.user(email);
   const secret = await d.sessions.create(user.id, c.req.header("User-Agent") ?? null);
-  const to = offerPasskey ? await afterLink(d, user.id, next) : next;
   return new Response(null, {
     status: 303,
-    headers: { Location: to, "Set-Cookie": sessionCookie(secret), "Cache-Control": "no-store" },
+    headers: { Location: next, "Set-Cookie": sessionCookie(secret), "Cache-Control": "no-store" },
   });
 }
 
@@ -376,7 +347,7 @@ async function deadLink(d: Deps, t: string, next: string): Promise<Response> {
   return html(
     messageBody(
       "This link has expired or was already used",
-      `Sign-in links work once, within ${LINK_MINUTES} minutes.`,
+      "Sign-in links work once, for a short time.",
       { href: `/sign-in?next=${encodeURIComponent(next)}`, label: "Get a new link" },
     ),
     400,
@@ -402,7 +373,7 @@ export function registerSignInRoutes<E extends AppEnv>(
     // ?email= fills the field in: an expired invitation's link lands here (TEMPRA-287).
     const given = (c.req.query("email") ?? "").trim().toLowerCase();
     const email = EMAIL.test(given) && given.length <= 254 ? given : "";
-    return html(signInForm(next, { email }), 200, PASSKEY_HEADERS, SIGN_IN_TITLE);
+    return html(signInForm(next, { email }), 200, {}, SIGN_IN_TITLE);
   });
 
   // The one way in (TEMPRA-284): the server decides what the email gets, and the page answers the
@@ -418,7 +389,7 @@ export function registerSignInRoutes<E extends AppEnv>(
       return html(
         signInForm(next, { email, error: "That does not look like an email address." }),
         400,
-        PASSKEY_HEADERS,
+        {},
         SIGN_IN_TITLE,
       );
     }
@@ -512,7 +483,7 @@ export function registerSignInRoutes<E extends AppEnv>(
     const invited = t && !signIn ? await d.sessions.consumeLink(t, "invitation") : null;
     const used = signIn ?? invited;
     if (!used) return deadLink(d, t, next);
-    return finishSignIn(c as unknown as C, d, used.email, next, !!invited);
+    return finishSignIn(c as unknown as C, d, used.email, next);
   });
 
   const signOut = async (c: C, everywhere: boolean) => {

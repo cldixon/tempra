@@ -34,7 +34,7 @@ describe("scaffold", () => {
   test("writes the instance folder into an empty directory", () => {
     const dir = mkdtempSync(join(tmpdir(), "create-tempra-"));
     dirs.push(dir);
-    const settings = askSettings(() => null, { worker: "acme-docs" });
+    const settings = askSettings(() => null, { worker: "acme-docs" }, { domain: "docs.acme.dev" });
     const written = scaffold(dir, "acme-docs", settings, VERSIONS);
     expect(written).toEqual([
       ".github/workflows/deploy.yml",
@@ -58,10 +58,10 @@ describe("scaffold", () => {
       deploy: "tempra deploy",
       update: "tempra update",
       logs: "tempra logs",
+      "sign-in-link": "tempra sign-in-link",
       mail: "tempra mail",
       dev: "tempra dev",
       secrets: "tempra secrets",
-      access: "tempra access",
       ci: "tempra ci",
       destroy: "tempra destroy",
     });
@@ -77,9 +77,8 @@ describe("scaffold", () => {
     const file = loadTempraConfig(dir, { env: {} });
     expect(file).toEqual({
       worker: "acme-docs",
-      domain: null,
+      domain: "docs.acme.dev",
       title: "Tempra",
-      signin: "access",
       render: false,
     });
     expect(resolveDeployment(file).d1.name).toBe("acme-docs-accounts");
@@ -91,9 +90,9 @@ describe("scaffold", () => {
     expect(DEPLOY_WORKFLOW).toContain("bun run deploy");
     expect(DEPLOY_WORKFLOW).not.toMatch(/run setup|secrets setup-code/);
     expect(DEPLOY_WORKFLOW).toContain("bun install --frozen-lockfile");
-    // The token comes from `bun run ci`, and needs nothing for Access.
+    // The token comes from `bun run ci`, and needs nothing for email.
     expect(DEPLOY_WORKFLOW).toContain("bun run ci");
-    expect(DEPLOY_WORKFLOW).toContain("no Access permissions");
+    expect(DEPLOY_WORKFLOW).toContain("no email permissions");
   });
 
   test("the deploy workflow gives the secrets to the deploy step only, and pins its actions", () => {
@@ -124,13 +123,15 @@ describe("scaffold", () => {
     expect(DEPLOY_WORKFLOW).toMatch(/oven-sh\/setup-bun@[0-9a-f]{40} # v\d+\.\d+\.\d+/);
   });
 
-  test("the README tells the one-command flow, and nothing of access sync", () => {
+  test("the README tells the one-command flow, what it needs, and how people sign in", () => {
     const readme = files("acme-docs", VERSIONS)["README.md"] ?? "";
     expect(readme).toContain("bun run setup");
     expect(readme).toContain("bun run ci");
     expect(readme).toContain("--email");
     expect(readme).toContain("invitation works at once");
-    expect(readme).not.toContain("access sync");
+    expect(readme).toContain("**Workers Paid**");
+    expect(readme).toContain("**A domain in your Cloudflare account**");
+    expect(readme).not.toMatch(/Access|passkey|workers\.dev/);
   });
 
   test("the README names every script, and how mail, updates and the end go", () => {
@@ -139,10 +140,8 @@ describe("scaffold", () => {
     const scripts = Object.keys(JSON.parse(f["package.json"] ?? "{}").scripts);
     for (const name of scripts) expect(readme).toContain(`bun run ${name}`);
     expect(readme).toContain("bun run mail setup");
-    expect(readme).toContain("On workers.dev there is");
     expect(readme).toContain("bun run update");
     expect(readme).toContain("type the\nWorker's name");
-    expect(readme).toContain("each\ninvitation gives you a link to send");
   });
 });
 
@@ -156,6 +155,7 @@ describe("arguments", () => {
         "--domain=Docs.Acme.dev",
         "--email",
         "ann@example.com",
+        "--mail-from=docs@acme.dev",
         "--no-setup",
       ]),
     ).toEqual({
@@ -163,6 +163,7 @@ describe("arguments", () => {
       noSetup: true,
       given: { worker: "team-docs", domain: "docs.acme.dev" },
       email: "ann@example.com",
+      mailFrom: "docs@acme.dev",
     });
     expect(parseArgs([])).toEqual({ folder: "my-tempra", noSetup: false, given: {} });
     expect(parseArgs(["--from", "./x.tgz", "here"])).toMatchObject({
@@ -171,7 +172,7 @@ describe("arguments", () => {
     });
   });
 
-  test('--domain "" (or bare) is workers.dev; an unknown option is refused', () => {
+  test("a blank --domain is kept, to be refused; an unknown option is refused here", () => {
     expect(parseArgs(["x", "--domain", ""]).given).toEqual({ domain: "" });
     expect(parseArgs(["x", "--domain", "--no-setup"]).given).toEqual({ domain: "" });
     expect(() => parseArgs(["x", "--domian", "a.b"])).toThrow("Unknown option --domian");
@@ -184,26 +185,30 @@ describe("arguments", () => {
       worker: "team-docs",
       domain: "docs.acme.dev",
     });
-    expect(askSettings(a.ask, { worker: "x" }, { domain: "" }).domain).toBeNull();
-    expect(a.asked).toHaveLength(1); // only the Worker's name
+    expect(() => askSettings(() => null, { worker: "x" })).toThrow("needs a domain");
+    expect(() => askSettings(a.ask, {}, { domain: "" })).toThrow("needs a domain");
     expect(() => askSettings(a.ask, {}, { domain: "not a domain" })).toThrow();
     expect(() => askSettings(a.ask, {}, { worker: "Bad Name" })).toThrow();
   });
 
-  test("the owner's email goes on to tempra setup", () => {
-    expect(setupArgs("ann@example.com")).toEqual(["--email", "ann@example.com"]);
-    expect(setupArgs()).toEqual([]);
+  test("the owner's email and the sending address go on to tempra setup", () => {
+    expect(setupArgs({ email: "ann@example.com", mailFrom: "docs@acme.dev" })).toEqual([
+      "--email",
+      "ann@example.com",
+      "--from",
+      "docs@acme.dev",
+    ]);
+    expect(setupArgs({})).toEqual([]);
   });
 });
 
 describe("questions", () => {
-  test("blank answers take the defaults; the render Worker is not asked about", () => {
-    const a = answering();
+  test("a blank answer takes the default; the render Worker is not asked about", () => {
+    const a = answering("", "docs.acme.dev");
     expect(askSettings(a.ask, { worker: "my-docs" })).toEqual({
       worker: "my-docs",
-      domain: null,
+      domain: "docs.acme.dev",
       title: "Tempra",
-      signin: "access",
       render: false,
     });
     expect(a.asked).toHaveLength(2);
@@ -215,14 +220,17 @@ describe("questions", () => {
     expect(askSettings(a.ask)).toMatchObject({
       worker: "acme",
       domain: "docs.acme.dev",
-      signin: "access",
     });
     expect(a.asked).toHaveLength(4);
   });
 
-  test('"-" removes a domain that was set', () => {
-    const a = answering("", "-");
-    expect(askSettings(a.ask, { worker: "acme", domain: "old.acme.dev" }).domain).toBeNull();
+  test("a domain that was set is the default, and a blank one is asked again", () => {
+    const kept = answering("", "");
+    const was = { worker: "acme", domain: "old.acme.dev" };
+    expect(askSettings(kept.ask, was).domain).toBe("old.acme.dev");
+    const a = answering("", "", "docs.acme.dev");
+    expect(askSettings(a.ask).domain).toBe("docs.acme.dev");
+    expect(a.asked).toHaveLength(3);
   });
 
   test("names", () => {
@@ -230,7 +238,7 @@ describe("questions", () => {
     expect(workerNameFrom("../--")).toBe("tempra");
     expect(workerNameProblem("acme-docs")).toBeNull();
     expect(workerNameProblem("-acme")).not.toBeNull();
-    expect(domainProblem("")).toBeNull();
+    expect(domainProblem("")).not.toBeNull();
     expect(domainProblem("docs.acme.dev")).toBeNull();
     expect(domainProblem("https://docs.acme.dev")).not.toBeNull();
   });

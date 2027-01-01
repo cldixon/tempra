@@ -19,7 +19,7 @@
  *   the Worker is already this instance's, it has no DNS records a deploy would replace.
  */
 import type { Deployment } from "../../worker/config.ts";
-import { cfApi } from "../../worker/scripts/access-app.ts";
+import { cfApi } from "../../worker/scripts/cf-api.ts";
 import { buckets, cfReason, d1Id } from "../../worker/scripts/cf-run.ts";
 import { type Ctx, cfSql } from "./commands.ts";
 
