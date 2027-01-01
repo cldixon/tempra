@@ -65,7 +65,8 @@ describe("agent feedback", () => {
       const { tools } = await (await connect(s.app, token)).listTools();
       const tool = tools.find((t) => t.name === "report_feedback");
       expect(tool?.description).toContain("Tempra");
-      expect(tool?.description).toContain("the person who runs this instance");
+      expect(tool?.description).toContain("the person who runs this Tempra");
+      expect(tool?.description).not.toContain("developers of Tempra");
       // An edit conflict's error holds the whole page.
       expect(Object.keys(tool?.inputSchema.properties ?? {})).not.toContain("tool_output");
     }
@@ -107,6 +108,24 @@ describe("agent feedback", () => {
     await (await connect(s.app, "reader")).callTool({ name: "report_feedback", arguments: REPORT });
     // A token made before tokens named their person: its own id.
     expect(s.sent[1]?.body.context).toMatchObject({ user_id: "t2", metadata: { scope: "read" } });
+  });
+
+  test("a long title or summary is shortened and sent, not refused", async () => {
+    const s = on();
+    const client = await connect(s.app, "writer");
+    const r = await client.callTool({
+      name: "report_feedback",
+      arguments: { kind: "bug", title: "t".repeat(150), summary: "s".repeat(900) },
+    });
+    expect(r.isError).toBeFalsy();
+    expect(s.sent).toHaveLength(1);
+    const title = String(s.sent[0]?.body.title);
+    const summary = String(s.sent[0]?.body.summary);
+    // What a Brutal takes at most.
+    expect(title.length).toBeLessThanOrEqual(100);
+    expect(title).toStartWith("ttt");
+    expect(summary.length).toBeLessThanOrEqual(500);
+    expect(summary).toStartWith("sss");
   });
 
   test("a report that is not taken never fails the agent's turn", async () => {

@@ -31,12 +31,13 @@ export type AgentFeedback = (caller: FeedbackCaller) => FeedbackTool | null;
 type FeedbackEnv = Partial<Pick<Env, "BRUTAL_URL" | "BRUTAL_INGEST_KEY" | "TEMPRA_VERSION">>;
 
 /**
- * What is normal in Tempra, so it is not reported, and what a report leaves out. The SDK's own
- * wording says reports go to the product's developers; on a self-hosted Tempra they go to the
- * instance's owner, so this says so.
+ * Who reads the reports: on a self-hosted Tempra the instance's owner, not Tempra's developers, which
+ * is what the SDK's wording says by default.
  */
+const RECIPIENT = "the person who runs this Tempra";
+
+/** What is normal in Tempra, so it is not reported, and what a report leaves out. */
 const GUIDANCE = [
-  "This Tempra is self-hosted, so reports go to the person who runs this instance.",
   "These are normal, not problems: a 412 conflict (read the page again and reapply), an `edit` whose text does not match exactly once, a 403 on a library or folder you may only read, a 429 (wait a minute), lint in a write's result, and a page stored in a slightly different form from the one you sent.",
   "Report one of them only if doing what its message says does not work.",
   "Give the error's status and code, and the lint's code.",
@@ -62,6 +63,7 @@ export function agentFeedback(env: FeedbackEnv, fetch?: FetchFn): AgentFeedback 
   return ({ user, scope }) => {
     const tool = brutal.mcpTool({
       product: "Tempra",
+      recipient: RECIPIENT,
       guidance: GUIDANCE,
       // An edit conflict's error holds the whole page, so the output is never asked for.
       omit: ["tool_output"],
@@ -70,7 +72,7 @@ export function agentFeedback(env: FeedbackEnv, fetch?: FetchFn): AgentFeedback 
     return (
       tool && {
         name: tool.name,
-        instructions: `If one of these tools fails, refuses valid input, returns something wrong or lacks what you need, call \`${tool.name}\` once about it, then carry on. It goes to the person who runs this Tempra; leave out page content and personal data, and say so if you are asked.`,
+        instructions: `If one of these tools fails, refuses valid input, returns something wrong or lacks what you need, call \`${tool.name}\` once about it, then carry on. It goes to ${RECIPIENT}; leave out page content and personal data, and say so if you are asked.`,
         register: (server) => {
           server.registerTool(tool.name, tool.config, tool.handler);
         },
